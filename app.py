@@ -1,3 +1,4 @@
+# v83 Freddie comments grounding and partial-package email reliability.
 # v82 Freddie output reliability: name, education, detail boundaries, clarification context and MSP comments.
 # v81 FREDDIE STRENGTHS-FIRST COMMENTS + VETTING EVIDENCE + VNDLY COVERAGE + QA
 # v80 FANNIE EXACT ROLE TITLE RECOVERY + PRIORITY-PRESERVING REPAIR
@@ -4163,7 +4164,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v82"
+_FORMATTER_BUILD_VERSION = "v83"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -13518,24 +13519,221 @@ def fred_vndly_negative_positioning_issues(summary):
             for pattern in patterns for m in re.finditer(pattern, str(summary or ""), re.I)]
 
 
+def fred_comments_normalize_identifiers(value):
+    """Comparison only: VP/SVP is two identifiers, not a new product name."""
+    return re.sub(r"\b(VP|SVP)\s*/\s*(VP|SVP)\b", r"\1 and \2", str(value or ""), flags=re.I)
+
+
+def fred_comments_source_parts(value):
+    """Keep authoritative logistics separate from experience and role intelligence."""
+    candidate, _, fact_text = str(value or "").partition("\n\nCANDIDATE SUBMISSION FACTS:\n")
+    facts = {}
+    for line in fact_text.splitlines():
+        key, sep, val = line.partition(":")
+        if sep and key.strip() in {"current_location", "available_onsite", "onsite_locations",
+                "former_freddie_cw_or_employee", "rehire_eligibility_check_completed",
+                "interview_availability", "unrestricted_us_work_authorization", "sponsorship_required"}:
+            facts[key.strip()] = val.strip()
+    primary, marker, secondary = candidate.partition(_FRED_SECONDARY_EVIDENCE_MARKER)
+    positive = primary + (marker + fred_positive_secondary_evidence(secondary) if marker else "")
+    return primary, positive, facts
+
+
+def fred_comments_fact_evidence(facts):
+    """Render only confirmed UI facts; never treat a field name or No as proof of Yes."""
+    yes = {"yes", "y", "true", "1"}
+    no = {"no", "n", "false", "0"}
+    def affirmative(key):
+        return str(facts.get(key, "")).strip().casefold() in yes
+    lines = []
+    if facts.get("current_location"):
+        loc = facts["current_location"]
+        lines.append(f"Current location {loc}; based in {loc}; local to {loc}.")
+    if affirmative("available_onsite"):
+        lines.append("Available onsite: Yes; onsite availability; available for onsite work" +
+                     (" in " + facts["onsite_locations"] if facts.get("onsite_locations") else "") + ".")
+        if facts.get("onsite_locations"):
+            lines.append("Available onsite in " + facts["onsite_locations"] + ".")
+    if affirmative("former_freddie_cw_or_employee"):
+        lines.append("Former CW/Employee: Yes; former Freddie Mac professional.")
+    if affirmative("rehire_eligibility_check_completed"):
+        lines.append("Rehire eligibility check completed: Yes; completed rehire-eligibility check.")
+    if facts.get("interview_availability"):
+        lines.append("Interview availability: " + facts["interview_availability"] + ".")
+    if affirmative("unrestricted_us_work_authorization"):
+        lines.append("Unrestricted US work authorization: Yes; authorized to work in the United States.")
+    if str(facts.get("sponsorship_required", "")).strip().casefold() in no:
+        lines.append("Sponsorship required: No; does not require sponsorship.")
+    return lines
+
+
+def fred_comments_fact_errors(summary, facts, candidate_text=""):
+    """Do not let a negative or absent form answer validate a positive logistics claim."""
+    if not facts:
+        return []  # Legacy callers without the structured facts retain existing checks.
+    yes = {"yes", "y", "true", "1"}
+    no = {"no", "n", "false", "0"}
+    rules = [
+        ("former_freddie_cw_or_employee", r"\bformer\s+Freddie(?:\s+Mac)?\s+(?:professional|employee|contractor|consultant|contingent worker)\b", yes),
+        ("rehire_eligibility_check_completed", r"\b(?:completed\s+(?:her\s+|his\s+|their\s+|the\s+)?rehire[- ]eligibility\s+check|rehire[- ]eligibility\s+(?:check\s+)?(?:completed|confirmed|cleared))\b", yes),
+        ("available_onsite", r"\b(?:available\s+(?:for\s+)?(?:the\s+required\s+)?(?:full[- ]time\s+)?(?:on[- ]?site)|on[- ]?site\s+availability)\b", yes),
+        ("unrestricted_us_work_authorization", r"\b(?:unrestricted\s+(?:US\s+|U\.S\.\s+)?work authorization|authorized\s+to\s+work\s+in\s+the\s+(?:United States|US))\b", yes),
+        ("sponsorship_required", r"\b(?:does not require sponsorship|no sponsorship required|without sponsorship)\b", no),
+    ]
+    errors = []
+    for key, pattern, accepted in rules:
+        if re.search(pattern, summary, re.I) and str(facts.get(key, "")).strip().casefold() not in accepted:
+            errors.append("VNDLY summary contains unsupported high-impact claim(s): form fact " + key)
+    # A completed check is not, by itself, an affirmative rehire outcome.
+    if re.search(r"\b(?:eligible\s+for\s+rehire|rehire[- ]eligible)\b", summary, re.I) and not re.search(
+        r"(?im)^(?!.*\b(?:not|no|ineligible)\b).*\b(?:eligible\s+for\s+rehire|rehire[- ]eligible)\b", candidate_text):
+        errors.append("VNDLY summary contains unsupported high-impact claim(s): affirmative rehire outcome not established by completed check alone")
+    return errors
+
+
+def fred_comments_citation_matches(evidence, candidate_text, fact_lines):
+    """Return source excerpts, not just a Boolean; tolerate citation wrappers."""
+    value = str(evidence or "").strip()
+    clean = re.sub(r"(?i)^\s*(?:resume|candidate[- ]confirmed(?: clarification)?|clarification|candidate evidence)\s*:\s*", "", value).strip(' \"“”')
+    # Use the actual source segment for downstream authority checks, not the
+    # model's paraphrased citation. Normalize only the comparison surface.
+    normalized = fred_comments_normalize_identifiers(clean)
+    segments = list(dict.fromkeys(fred_evidence_segments(candidate_text) + fred_split_sentences(candidate_text)))
+    exact = [seg for seg in segments if fred_source_quote_found(fred_comments_normalize_identifiers(seg), normalized)]
+    if exact:
+        return [min(exact, key=len)]
+    # Some AI citations combine multiple real excerpts. Preserve the existing
+    # limited paraphrase matcher, but record the smallest real supporting segment.
+    approximate = [seg for seg in segments if fred_candidate_evidence_quote_found(
+        fred_comments_normalize_identifiers(seg), normalized)]
+    if approximate:
+        return [min(approximate, key=len)]
+    # Typed UI evidence only. Each substantive fragment must map to an affirmative
+    # fact rendering; arbitrary tokens from unrelated fields cannot establish it.
+    fact_claim = re.sub(r"(?i)^\s*(?:UI[- ]entered facts|submission facts|candidate submission facts)\s*:\s*", "", value)
+    fragments = [x.strip(' .\"“”') for x in fact_claim.split(';') if x.strip()]
+    if fragments and fact_lines:
+        matched = []
+        for fragment in fragments:
+            fragment = re.sub(r"(?i)^neutral rendering\s*:\s*", "", fragment)
+            fragment = fragment.replace("?", "")
+            # Ignore punctuation in field names (CW/Employee, rehire-eligibility).
+            norm = lambda x: re.sub(r"[^a-z0-9]+", " ", x.casefold()).strip()
+            target = norm(fragment)
+            found = next((line for line in fact_lines if target and target in norm(line)), None)
+            if not found:
+                break
+            matched.append(found)
+        else:
+            return list(dict.fromkeys(matched))
+    return []
+
+
+def fred_comments_high_impact_check(summary, primary, candidate_text, accepted_excerpts):
+    """Recover missing authority evidence from a relevant actual candidate passage.
+
+    Exact historical title mentions are not new authority claims. For other
+    qualifiers, retain v82's cited-evidence check, then seek a matching action
+    and substantive object in a nearby source passage. Do not authorize a claim
+    just because an authority word exists somewhere in the resume.
+    """
+    check = str(summary or "")
+    title_matches = []
+    for line in str(primary or "").splitlines():
+        # Restrict to actual dated role header lines, not arbitrary skills lists.
+        if not re.search(r"\b(?:19|20)\d{2}\b", line):
+            continue
+        title = re.split(r"\s*\|\s*|\s+(?:\d{1,2}/)?(?:19|20)\d{2}\b", line.strip(), maxsplit=1)[0].strip(" ,|-–—")
+        # Adobe may include a comma-separated specialization after the title.
+        for possible in (title, title.split(',')[0].strip()):
+            if not (2 <= len(possible.split()) <= 12) or not re.search(r"\b(?:lead|manager|architect)\b", possible, re.I):
+                continue
+            pattern = r"\b(?:as|role of|role as|formerly|former)\s+(?:an?\s+|the\s+)?(" + re.escape(possible) + r")\b"
+            if re.search(pattern, check, re.I):
+                title_matches.append(line.strip())
+                check = re.sub(pattern, "as verified historical title", check, flags=re.I)
+    joined = " ".join(accepted_excerpts)
+    missing = fred_unsupported_high_impact_claims(check, joined)
+    # A noun/title in an accepted excerpt cannot substantiate a new verb claim.
+    action_patterns = {
+        "manage/managed/managing/manager": r"\b(?:manage|manages|managed|managing)\b",
+        "lead/led/leading": r"\b(?:leads|leading|led)\b",
+    }
+    for label, pattern in action_patterns.items():
+        if re.search(pattern, check, re.I) and not re.search(pattern, joined, re.I) and label not in missing:
+            missing.append(label)
+    recovered = []
+    # Use specific candidate activity segments, not role descriptions or form keys.
+    segments = []
+    for segment in fred_evidence_segments(candidate_text):
+        # Avoid evidence from an explicit negative/hypothetical statement.
+        if re.search(r"(?i)\b(?:never|no experience|not familiar|not used|not worked|would use|would manage|would lead|could manage|could lead)\b", segment):
+            continue
+        segments.append(segment)
+    unresolved = []
+    for label in missing:
+        claims = [clause.strip() for sent in fred_split_sentences(check)
+                  for clause in re.split(r";|\b(?:while|whereas)\b", sent, flags=re.I)
+                  if label in fred_unsupported_high_impact_claims(clause, "")]
+        supports = []
+        for claim in claims:
+            tokens = set(fred_signal_tokens(claim)) - {"manag", "lead", "led", "own", "ownership", "independ", "hands", "on", "verified", "historical", "title", "she", "he", "they", "also", "directly"}
+            candidates = []
+            action_pattern = action_patterns.get(label)
+            action_match = re.search(action_pattern, claim, re.I) if action_pattern else None
+            object_tokens = []
+            if action_match:
+                object_text = re.split(r"[,;]|\b(?:and|while)\s+(?:she|he|they|has|had|tracked|reported|developed|presented|implemented|led|managed)\b", claim[action_match.end():], maxsplit=1, flags=re.I)[0]
+                object_tokens = [t for t in fred_signal_tokens(object_text) if t not in {"multiple", "several", "various", "many", "also"}][:3]
+            for segment in segments:
+                if label in fred_unsupported_high_impact_claims(claim, segment):
+                    continue
+                # A managerial title is not evidence of a management action.
+                if label == "manage/managed/managing/manager" and re.search(r"\b(?:manage|manages|managed|managing)\b", claim, re.I) and not re.search(r"\b(?:manage|manages|managed|managing)\b", segment, re.I):
+                    continue
+                if label == "lead/led/leading" and re.search(r"\b(?:led|leading|leads)\b", claim, re.I) and not re.search(r"\b(?:led|leading|leads)\b", segment, re.I):
+                    continue
+                source_tokens = set(fred_signal_tokens(segment))
+                overlap = tokens.intersection(source_tokens)
+                # In the targeted management/leadership recovery path require
+                # the first meaningful object of the action to be supported too.
+                if object_tokens and object_tokens[0] not in source_tokens:
+                    continue
+                if len(overlap) >= 2:
+                    candidates.append((len(overlap), -len(segment), segment))
+            if not candidates:
+                break
+            supports.append({"claim": claim, "source_excerpt": max(candidates)[2]})
+        else:
+            if claims:
+                recovered.append({"qualifier": label, "matches": supports})
+                continue
+        unresolved.append(label)
+    return unresolved, {"exact_historical_title_excerpts": list(dict.fromkeys(title_matches)),
+                        "cited_evidence_checked": accepted_excerpts, "fallback_matches": recovered,
+                        "unresolved_qualifiers": unresolved}
+
+
 def fred_validate_vndly_summary(
     summary,
     evidence_list,
     raw_resume_text,
     structured_req,
     vndly_context,
+    diagnostics=None,
 ):
     """Deterministic safety checks for recruiter-facing Freddie VNDLY comments."""
     errors = []
     summary = str(summary or "").strip()
     evidence_list = fred_string_list(evidence_list)
     vndly_context = vndly_context or {}
-    primary, marker, secondary = str(raw_resume_text or "").partition(_FRED_SECONDARY_EVIDENCE_MARKER)
-    if marker:
-        answer_text, fact_marker, fact_text = secondary.partition("\n\nCANDIDATE SUBMISSION FACTS:\n")
-        raw_resume_text = primary + marker + fred_positive_secondary_evidence(answer_text)
-        if fact_marker:
-            raw_resume_text += fact_marker + fact_text
+    primary, candidate_text, facts = fred_comments_source_parts(raw_resume_text)
+    fact_lines = fred_comments_fact_evidence(facts)
+    raw_resume_text = candidate_text + ("\n\n" + "\n".join(fact_lines) if fact_lines else "")
+    diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
+    diagnostics.update({"provided_citations": evidence_list, "citation_matches": [],
+                        "authoritative_fact_renderings": fact_lines})
+    errors.extend(fred_comments_fact_errors(summary, facts, candidate_text))
 
     errors.extend(fred_vndly_negative_positioning_issues(summary))
     if re.search(r"(?i)\b(?:in (?:his|her|their|the) vetting (?:responses|answers)|(?:his|her|their|the) resume (?:documents|shows|states|lists)|(?:candidate.confirmed|candidate) clarifications (?:show|confirm|state))\b", summary):
@@ -13554,8 +13752,10 @@ def fred_validate_vndly_summary(
 
     valid_evidence = []
     for evidence in evidence_list:
-        if fred_vndly_summary_evidence_found(raw_resume_text, evidence):
-            valid_evidence.append(evidence)
+        excerpts = fred_comments_citation_matches(evidence, candidate_text, fact_lines)
+        diagnostics["citation_matches"].append({"provided": evidence, "matched_source_excerpts": excerpts})
+        if excerpts:
+            valid_evidence.extend(excerpts)
         else:
             errors.append(
                 "VNDLY summary cites candidate evidence not found in the supplied candidate sources: "
@@ -13564,12 +13764,13 @@ def fred_validate_vndly_summary(
 
     if not valid_evidence:
         errors.append("VNDLY summary has no verified candidate evidence; unsupported high-impact claim check cannot be completed.")
+    valid_evidence = list(dict.fromkeys(valid_evidence))
     joined_evidence = " ".join(valid_evidence)
 
-    unsupported_qualifiers = fred_unsupported_high_impact_claims(
-        summary,
-        joined_evidence,
+    unsupported_qualifiers, claim_qa = fred_comments_high_impact_check(
+        summary, primary, candidate_text, [x for x in valid_evidence if x not in fact_lines]
     )
+    diagnostics["high_impact_verification"] = claim_qa
     if unsupported_qualifiers:
         errors.append(
             "VNDLY summary contains unsupported high-impact claim(s): "
@@ -13577,10 +13778,16 @@ def fred_validate_vndly_summary(
         )
 
     unsupported_identifiers = fred_explicit_identifiers_supported(
-        summary,
-        joined_evidence,
-        raw_resume_text,
+        fred_comments_normalize_identifiers(summary),
+        fred_comments_normalize_identifiers(joined_evidence),
+        fred_comments_normalize_identifiers(raw_resume_text),
     )
+    for ident in ("VP", "SVP"):
+        if re.search(r"\b" + ident + r"\b", fred_comments_normalize_identifiers(summary)) and not re.search(
+            r"\b" + ident + r"\b", fred_comments_normalize_identifiers(raw_resume_text), re.I):
+            if ident not in unsupported_identifiers:
+                unsupported_identifiers.append(ident)
+    diagnostics["unsupported_identifiers"] = unsupported_identifiers
     if unsupported_identifiers:
         errors.append(
             "VNDLY summary contains unsupported named identifier(s): "
@@ -14375,15 +14582,17 @@ Return ONLY:
         raw_package.get("VNDLY_SUMMARY_EVIDENCE", [])
     )
 
+    comments_validation = {}
     vndly_summary_errors = fred_validate_vndly_summary(
         vndly_summary,
         vndly_summary_evidence,
         vndly_summary_candidate_evidence,
         structured_req,
         vndly_context,
+        diagnostics=comments_validation,
     )
 
-    fred_record_qa("initial_comments", {"text": vndly_summary, "errors": vndly_summary_errors})
+    fred_record_qa("initial_comments", {"text": vndly_summary, "errors": vndly_summary_errors, "evidence_validation": comments_validation})
     actionable_comment_errors = [e for e in vndly_summary_errors
         if "distinctive role-source term(s) absent" not in e]
     if actionable_comment_errors:
@@ -14402,6 +14611,7 @@ Return ONLY:
         if isinstance(repaired_summary, dict):
             prior_comments, prior_evidence = vndly_summary, vndly_summary_evidence
             prior_errors = list(vndly_summary_errors)
+            prior_validation = comments_validation
             vndly_summary = fred_clean_vndly_submission_summary(
                 repaired_summary.get("VNDLY_SUMMARY", ""),
                 candidate_name,
@@ -14416,21 +14626,26 @@ Return ONLY:
                 repaired_summary.get("VNDLY_SUMMARY_EVIDENCE", [])
             )
 
+        comments_validation = {}
         vndly_summary_errors = fred_validate_vndly_summary(
             vndly_summary,
             vndly_summary_evidence,
             vndly_summary_candidate_evidence,
             structured_req,
             vndly_context,
+            diagnostics=comments_validation,
         )
 
         if isinstance(repaired_summary, dict):
             old_hard = sum(fred_grounding_error_is_hard(e) for e in prior_errors)
             new_hard = sum(fred_grounding_error_is_hard(e) for e in vndly_summary_errors)
-            if new_hard > old_hard or not vndly_summary.strip():
-                fred_record_qa("comments_repair_rejected", {"proposed": vndly_summary, "errors": vndly_summary_errors})
+            if new_hard > old_hard or not vndly_summary.strip() or (
+                old_hard == 0 and new_hard == 0 and len(vndly_summary_errors) >= len(prior_errors)
+            ):
+                fred_record_qa("comments_repair_rejected", {"proposed": vndly_summary, "errors": vndly_summary_errors, "evidence_validation": comments_validation})
                 vndly_summary, vndly_summary_evidence, vndly_summary_errors = prior_comments, prior_evidence, prior_errors
-    fred_record_qa("comments_after_first_repair", {"text": vndly_summary, "errors": vndly_summary_errors})
+                comments_validation = prior_validation
+    fred_record_qa("comments_after_first_repair", {"text": vndly_summary, "errors": vndly_summary_errors, "evidence_validation": comments_validation})
     if vndly_summary_errors:
         hard_vndly_errors = [
             error for error in vndly_summary_errors
@@ -14460,14 +14675,16 @@ Return ONLY:
                 candidate_evidence = fred_string_list(
                     second_repair.get("VNDLY_SUMMARY_EVIDENCE", [])
                 )
+                second_validation = {}
                 candidate_errors = fred_validate_vndly_summary(
                     candidate,
                     candidate_evidence,
                     vndly_summary_candidate_evidence,
                     structured_req,
                     vndly_context,
+                    diagnostics=second_validation,
                 )
-                fred_record_qa("comments_second_repair", {"text": candidate, "errors": candidate_errors})
+                fred_record_qa("comments_second_repair", {"text": candidate, "errors": candidate_errors, "evidence_validation": second_validation})
                 candidate_hard = [
                     error for error in candidate_errors
                     if fred_grounding_error_is_hard(error)
@@ -14476,6 +14693,8 @@ Return ONLY:
                     vndly_summary = candidate
                     vndly_summary_evidence = candidate_evidence
                     hard_vndly_errors = []
+                    vndly_summary_errors = candidate_errors
+                    comments_validation = second_validation
 
         if hard_vndly_errors:
             fred_review_warning("VNDLY Comments failed evidence or positioning checks after repair; withheld.", hard_vndly_errors)
@@ -14492,7 +14711,8 @@ Return ONLY:
     if final_comment_issues or not vndly_summary.strip():
         fred_review_warning("VNDLY Comments require manual review; automatic comments withheld.", final_comment_issues)
         vndly_summary = ""
-    fred_record_qa("final_comments", {"text": vndly_summary, "validation_issues": final_comment_issues,
+    fred_record_qa("final_comments", {"text": vndly_summary, "validation_issues": vndly_summary_errors + final_comment_issues,
+        "status": "accepted" if vndly_summary else "withheld", "evidence_validation": comments_validation,
         "internal_qualification_review": fred_string_list(raw_package.get("INTERNAL_QUALIFICATION_REVIEW", []))})
     fred_record_qa("manual_skills_inputs", {"raw_must": raw_must, "raw_nice": raw_nice,
         "resolved_must": selected_must_items, "resolved_nice": selected_nice_items,
@@ -14663,7 +14883,8 @@ def fred_build_submission_email_body(
         f"Resource Manager: {manager or 'N/A'}",
         "",
         "VNDLY COMMENTS",
-        str(package.get("vndly_summary", "") or "").strip(),
+        str(package.get("vndly_summary", "") or "").strip() or
+        "MANUAL REVIEW REQUIRED: VNDLY comments were withheld by the formatter. Do not submit this notice as comments. Review the candidate and prepare or approve comments separately. Available skills are listed below.",
         "",
         "RECOMMENDED VNDLY SKILLS",
         skills_text,
@@ -14721,6 +14942,8 @@ def fred_send_submission_email(
 
     if job_title:
         subject += f" ({job_title})"
+    if not str((package or {}).get("vndly_summary", "") or "").strip():
+        subject = "REVIEW REQUIRED - " + subject
 
     msg = EmailMessage()
     msg["From"] = sender
@@ -20235,15 +20458,12 @@ FULL ORIGINAL RESUME
                 # AUTOMATIC FREDDIE SUBMISSION EMAIL
                 # ====================================================
 
-                if not vndly_package_error and vndly_package.get(
-                    "vndly_summary",
-                    "",
-                ):
+                if not vndly_package_error and (vndly_package.get("vndly_summary", "") or ranked_vndly_skills):
                     email_key = fred_generation_email_key(
                         name,
                         selected_vndly_context.get("job_id", ""),
                         raw_text,
-                        vndly_package.get("vndly_summary", ""),
+                        fred_build_submission_email_body(name, selected_vndly_context, vndly_package),
                     )
 
                     sent_keys = st.session_state.setdefault(
@@ -20259,22 +20479,27 @@ FULL ORIGINAL RESUME
                                 vndly_package,
                             )
                             sent_keys.add(email_key)
-                            st.success(
-                                "📧 VNDLY submission details were emailed automatically."
-                            )
+                            if vndly_package.get("vndly_summary", ""):
+                                st.success("📧 VNDLY submission details were emailed automatically.")
+                            else:
+                                st.warning("📧 Available VNDLY skills were emailed with a manual-review warning; comments remain withheld.")
+                            fred_record_qa("submission_email", {"status": "sent", "comments_withheld": not bool(vndly_package.get("vndly_summary", ""))})
                         except Exception as email_error:
+                            fred_record_qa("submission_email", {"status": "failed", "error": str(email_error)})
                             st.warning(
                                 "⚠️ The resume was generated successfully, but the "
                                 "automatic Freddie submission email could not be sent. "
                                 f"Email error: {email_error}"
                             )
                     else:
+                        fred_record_qa("submission_email", {"status": "duplicate_skipped"})
                         st.info(
                             "📧 This exact Freddie candidate/job submission was already "
                             "emailed during the current app session, so a duplicate "
                             "email was not sent."
                         )
                 else:
+                    fred_record_qa("submission_email", {"status": "skipped", "reason": "No available comments or skills, or package generation failed."})
                     st.warning(
                         "⚠️ Automatic email was skipped because the VNDLY "
                         "submission package was not available."
