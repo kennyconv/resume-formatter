@@ -1,3 +1,4 @@
+# v82 Freddie output reliability: name, education, detail boundaries, clarification context and MSP comments.
 # v81 FREDDIE STRENGTHS-FIRST COMMENTS + VETTING EVIDENCE + VNDLY COVERAGE + QA
 # v80 FANNIE EXACT ROLE TITLE RECOVERY + PRIORITY-PRESERVING REPAIR
 # v79 FANNIE INVENTORY FIDELITY + RELEVANCE-FIRST TAILORING + CONTEXT + EVIDENCE QA
@@ -2992,6 +2993,21 @@ def _freddie_group_explicit_client_assignments(data, blocks):
     return data
 
 
+def _freddie_remove_undated_title_echoes(experience):
+    """Remove only redundant title text rendered as a responsibility in an undated, title-only record."""
+    removed = []
+    for i, role in enumerate(experience or []):
+        if not isinstance(role, dict) or str(role.get('Dates', '') or '').strip():
+            continue
+        title = _normalize_source_match(role.get('Title', ''))
+        items = role.get('Bullets', [])
+        if title and isinstance(items, list) and items and all(
+                _normalize_source_match(x) == title for x in items):
+            role['Bullets'] = []
+            removed.append(i + 1)
+    return removed
+
+
 def _freddie_source_presentation(experience, blocks):
     """Classify verified items by exact source paragraph type, within each role.
 
@@ -3119,6 +3135,28 @@ def _freddie_education_entry_source_supported(school, degree, blocks, raw_text="
         return False
     if degree_core and not _has_formal_academic_credential_signal(degree_core):
         return False
+
+    # Academic lines often use pipes instead of commas or "in" between the
+    # degree abbreviation and concentration. Allow only those presentation
+    # differences, and require BOTH components on the same academic source line.
+    def academic_key(value):
+        value = _normalize_source_match(value)
+        value = re.sub(r"\)\s+in\s+", ") ", value)
+        return re.sub(r"\s+", " ", re.sub(r"[|,]", " ", value)).strip()
+
+    if school_norm and degree_core_norm:
+        sk, dk = academic_key(school), academic_key(degree_core)
+        for start, end in _freddie_education_section_ranges(blocks):
+            for i in range(start, end):
+                for width in (1, 2, 3):
+                    if i + width > end:
+                        continue
+                    line = " ".join(str(b.get("text", "") or "") for b in blocks[i:i+width])
+                    key = academic_key(line)
+                    if (sk and dk and (dk + " " + sk in key or sk + " " + dk in key)
+                        and (not year or year in line)
+                        and _has_formal_academic_credential_signal(line)):
+                        return True
 
     def context_supports(context_text):
         context_norm = _normalize_source_match(context_text)
@@ -4125,7 +4163,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v81"
+_FORMATTER_BUILD_VERSION = "v82"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -10102,14 +10140,12 @@ def fred_cap_skill_details(value, max_items=6):
     Gemini is instructed to return at most six comma-separated details, but this
     deterministic pass guarantees the Word output never exceeds that limit.
     """
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
+    parts = value if isinstance(value, (list, tuple)) else str(value or "").strip().split(",")
 
     items = []
     seen = set()
 
-    for part in raw.split(","):
+    for part in parts:
         clean = re.sub(r"\s+", " ", str(part or "")).strip()
 
         # The Skills table lists capabilities, not caveats about when the
@@ -10398,6 +10434,7 @@ def fred_grounding_error_is_hard(error_text):
     value = str(error_text or "").casefold()
     hard_markers = [
         "inappropriate negative candidate positioning",
+        "inappropriate msp comments phrasing",
         "unsupported high-impact claim",
         "unsupported named identifier",
         "unsupported identifier",
@@ -10483,6 +10520,34 @@ def fred_clean_candidate_clarifications(value):
     if not raw.strip():
         return ""
 
+    # An affirmative answer may refer back to a named suite as "this
+    # technology" without repeating its name. Resolve only this unambiguous
+    # umbrella relationship, never individual tools listed as alternatives.
+    resolved = []
+    qa = re.split(r"(?im)^\s*Q(?:uestion)?\s*\d+\s*[:.)-]\s*", raw)
+    for part in qa[1:]:
+        fields = re.split(r"(?im)^\s*A(?:nswer)?\s*\d+\s*[:.)-]\s*", part, maxsplit=1)
+        if len(fields) != 2:
+            continue
+        q, a = fields
+        if not re.search(r"(?i)\bpower platform\b", q):
+            continue
+        affirmative = re.match(r"(?i)^\s*yes[.!,:;]?\s*i have hands[- ]on experience with (?:this|that) (?:technology|platform)\b", a)
+        if not affirmative or re.search(r"(?i)\b(?:never|no hands.on|no experience|only theoretical|not used|not worked)\b", a):
+            continue
+        dates = re.search(r"(?i)\bfrom\s+((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2})\b", a)
+        fact = "Candidate-confirmed prior hands-on Microsoft Power Platform experience"
+        if dates:
+            fact += f" from {dates.group(1)} to {dates.group(2)}"
+        fact += "."
+        resolved.append(fact)
+
+    # When a complete numbered Q/A exchange is present, discard the entire
+    # question block, including wrapped question lines, not just its first line.
+    if len(qa) > 1:
+        raw = qa[0] + "\n" + "\n\n".join(
+            fields[1] for part in qa[1:]
+            if len(fields := re.split(r"(?im)^\s*A(?:nswer)?\s*\d+\s*[:.)-]\s*", part, maxsplit=1)) == 2)
     cleaned_lines = []
     question_start = re.compile(
         r"^\s*(?:q(?:uestion)?\s*\d*\s*[:.)-]?\s*|\d+\s*[.)-]\s*)?"
@@ -10509,6 +10574,8 @@ def fred_clean_candidate_clarifications(value):
     # Collapse excessive blank lines while preserving readable item separation.
     result = "\n".join(cleaned_lines).strip()
     result = re.sub(r"\n{3,}", "\n\n", result)
+    if resolved:
+        result = "\n\n".join([result] + list(dict.fromkeys(resolved))).strip()
     return result
 
 
@@ -10539,8 +10606,16 @@ def fred_positive_secondary_evidence(value):
     Original answers remain verbatim in Word and in the AI evidence/audit prompts.
     """
     segments = re.split(r"(?<=[.!?])\s+|\n+|;\s+", str(value or ""))
-    return "\n".join(part.strip() for part in segments if part.strip()
-        and not re.search(r"(?i)\?|\b(?:never|no experience|not familiar|not used|not worked|not have|haven['’]t|hasn['’]t|didn['’]t|do not|does not|would|could|might|hypothetically|theoretically|willing to learn|learning only|limited to training)\b", part))
+    result = []
+    for part in segments:
+        if not part.strip():
+            continue
+        # A modal about project risk does not negate the actual reporting action.
+        # Only permit this narrow non-tool risk phrase, not general hypothetical use.
+        check = re.sub(r"(?i)\brisks? that (?:could|might|would) affect delivery\b", "risks affecting delivery", part)
+        if not re.search(r"(?i)\?|\b(?:never|no experience|not familiar|not used|not worked|not have|haven['’]t|hasn['’]t|didn['’]t|do not|does not|would|could|might|hypothetically|theoretically|willing to learn|learning only|limited to training)\b", check):
+            result.append(part.strip())
+    return "\n".join(result)
 
 
 def fred_candidate_evidence_text(resume_text, candidate_clarifications=""):
@@ -10986,11 +11061,14 @@ def fred_role_only_signal_tokens(output_text, role_text, resume_text, evidence_t
         "require", "preferred", "priority", "business", "technical",
         "professional", "experience", "work", "support", "project",
         "supplier", "hiring", "emphasized", "highlighted", "discussed", "noted",
+        "result", "include", "includ",
     }
 
     hits = []
     for token in output_tokens:
         if token in generic or len(token) < 6:
+            continue
+        if token in {"conflict", "facilitat"} and fred_v81_specific_evidence("conflict resolution", resume_text):
             continue
         if token in role_tokens and token not in resume_tokens and token not in evidence_tokens:
             if token not in hits:
@@ -11702,6 +11780,18 @@ def fred_v81_specific_evidence(skill_name, text):
     if any(fred_text_contains_any(line, aliases) or (pattern and re.search(pattern, line, re.I))
            for line in str(text or "").splitlines() if line.strip()):
         return True
+    if key in {"test execution", "functional testing", "program management", "enterprise program management", "roadmap development", "process automation", "business requirements elicitation"}:
+        patterns = {
+            "test execution": r"\b(?:executed|performed|conducted|ran)\b[^.\n]{0,180}\b(?:tests?|testing|uat)\b",
+            "functional testing": r"\bfunctional(?:\s*,\s*[a-z][a-z -]{0,35}){1,8}(?:,?\s+and\s+[a-z][a-z -]{0,35})?\s+testing\b",
+            "program management": r"\b(?:managed|led|oversaw)\b[^.\n]{0,100}\bportfolio of concurrent (?:projects|initiatives|automation)",
+            "enterprise program management": r"\b(?:managed|led|oversaw)\b[^.\n]{0,100}\bportfolio of concurrent (?:projects|initiatives|automation)",
+            "roadmap development": r"\b(?:defined|developed|created|built)\b[^.\n]{0,80}\broadmaps?\b",
+            "process automation": r"\b(?:automat(?:ed|ing)|automation)\b[^.\n]{0,90}\b(?:processes|workflows|manual|data entry)\b|\b(?:workflow|process) automation\b",
+            "business requirements elicitation": r"\b(?:collected|elicited|gathered)\b[^.\n]{0,70}\bbusiness (?:and technical )?requirements\b",
+        }
+        if re.search(patterns[key], str(text or ""), re.I):
+            return True
     if key in {"conflict management", "conflict resolution"}:
         clean = re.sub(r"\s+", " ", str(text or ""))
         return bool(re.search(r"(?i)\b(?:stakeholders?|business users|groups? of users)\b.{0,120}\b(?:different expectations|conflicting expectations|disagreement|conflicting feedback)\b.{0,1000}\b(?:set up a discussion|facilitated a discussion|brought.{0,40}together|reached consensus|agreed on the expected behavior|resolved the disagreement)\b", clean))
@@ -11934,7 +12024,13 @@ def fred_skill_priority_category(skill_name, structured_req):
         for x in (structured_req.get("deemphasized_requirements", []) or [])
     )
     if deemphasized_text and fred_skill_matches_text(skill_name, deemphasized_text):
-        return "jd_supported_coverage"
+        matching = [str(x) for x in structured_req.get("deemphasized_requirements", [])
+                    if fred_skill_matches_text(skill_name, str(x))]
+        # Distinguish a higher proficiency/ownership requirement from the base skill.
+        qualified = all(re.search(r"(?i)\b(?:beyond|expert(?:ise)?|advanced|from scratch|building .{0,50}from scratch|deep proficiency)\b", x)
+                        for x in matching) if matching else False
+        if not qualified or not fred_skill_is_formal_must_have(skill_name, structured_req):
+            return "jd_supported_coverage"
 
     explicit_must_text = " ".join(
         str(x)
@@ -13442,6 +13538,13 @@ def fred_validate_vndly_summary(
             raw_resume_text += fact_marker + fact_text
 
     errors.extend(fred_vndly_negative_positioning_issues(summary))
+    if re.search(r"(?i)\b(?:in (?:his|her|their|the) vetting (?:responses|answers)|(?:his|her|their|the) resume (?:documents|shows|states|lists)|(?:candidate.confirmed|candidate) clarifications (?:show|confirm|state))\b", summary):
+        errors.append("Inappropriate MSP comments phrasing: do not narrate evidence sources; state the supported experience naturally.")
+    manager_names = fred_extract_spotlight_hiring_manager_name(vndly_context.get("transcript", ""))
+    for manager in re.split(r"\s+and\s+|,\s*", manager_names or ""):
+        if manager and re.search(r"(?i)\b(?:giving|gives|providing|provides)\s+" + re.escape(manager) + r"\s+(?:concrete\s+)?(?:evidence|the background|the experience|proof)\b", summary):
+            errors.append("Inappropriate MSP comments phrasing: manager appears to receive candidate evidence/experience; write a natural candidate-to-role connection.")
+            break
 
     if not summary:
         return ["VNDLY summary is blank; unsupported high-impact claim check cannot be completed."]
@@ -13519,6 +13622,9 @@ def fred_validate_vndly_summary(
             raw_resume_text,
             joined_evidence,
         )
+        # Actual call-participant names are permitted in a role connection.
+        manager_tokens = set(fred_signal_tokens(manager_names))
+        token_hits = [token for token in token_hits if token not in manager_tokens]
         if hits:
             errors.append(
                 "VNDLY summary contains role-source wording not independently "
@@ -13572,9 +13678,15 @@ RULES:
 - If the only former-Freddie logistics fact is a combined "Former CW/Employee? Yes"
   flag, use the neutral phrase "former Freddie Mac professional". Do NOT infer
   "employee", "contingent worker", or "contractor" from that ambiguous flag.
-- If SPOTLIGHT HIRING MANAGER NAME is populated and substantive manager priorities
-  exist in the supplied role intelligence, use the manager name only if natural
-  and useful; lead with candidate proof, not a recital of manager requirements.
+- Write as an Account Manager to a largely nontechnical MSP: plain English,
+  candidate-first proof, no audit language, no explanation of the role to the MSP.
+- Preserve good supported wording; repair only the identified problem. Do not
+  mention resumes, vetting responses, or clarification sources in the comments.
+- When a reliable supplier-call speaker is named, naturally connect candidate
+  experience to what that person described. Never say "giving [manager] evidence"
+  or make the manager sound like the candidate. Do not force a canned closer.
+- Preserve supported supplier endorsements, rehire eligibility and local onsite
+  availability when they materially help. Cite exact evidence separately.
 - If the supplied manager guidance explicitly ranks one supported competency as
   the top/number-one/primary/most-important priority, show candidate proof of that
   priority by Sentence 2 rather than saving it for the closer.
@@ -13897,51 +14009,32 @@ LENGTH / STRUCTURE:
   eligibility, current location, and onsite availability may be cited from the
   structured CANDIDATE SUBMISSION FACTS. Role-source wording may explain
   transferability, but may not substitute for candidate evidence.
-- Sentence 1: natural candidate positioning title + the strongest genuine role
-  anchors. Use the deterministic total-career figure when it strengthens the
-  shortlist case; if used, it must remain exact.
-- Sentence 2: strongest concrete recent/repeated proof. Name the employer when
-  it improves credibility. If a manager-ranked top priority is directly proven,
-  make that match explicit here at the latest.
-- Sentence 3: the next most important supported proof cluster, ideally including
-  relevant technical/domain depth and ONE strong production/result metric when
-  the candidate has a directly relevant supported outcome.
-- Sentence 4: explain why the proven experience transfers to THIS role and makes
-  the candidate worth manager review. Prefer substantive candidate evidence over
-  lower-value logistics such as interview notice when the same logistics already
-  exist elsewhere in VNDLY.
-- Prefer four strong sentences when four fully make the case. Do not add a fifth
-  sentence merely to inventory education, certifications, or generic technologies
-  when stronger manager-priority evidence already establishes the shortlist case.
+- Open with the candidate's first name and strongest supported differentiator.
+  A verified former-client relationship, rehire eligibility and local onsite
+  availability are useful where they matter. Use candidate-specific concrete
+  proof of the most important role priorities before secondary metrics/tools.
+- Use simple, natural business English that a nontechnical MSP can understand.
+  Retain important technical terms, but show what the candidate did with them.
+  Close with a natural connection to the supplier-call guidance or other
+  strong candidate evidence. Do not force a fixed sentence formula or canned closer.
+- Incorporate factual answers naturally; never name the evidence source in prose.
+  Preserve shared ownership, prior experience and other factual scope distinctions.
 
-HIRING-MANAGER NAME RULE:
-- If SPOTLIGHT HIRING MANAGER NAME above is populated AND STRUCTURED REQUISITION
-  INTELLIGENCE contains substantive current_manager_priorities, selection_feedback,
-  or role_clarifications from that supplier/Spotlight call, mention that name only
-  when it improves the natural recruiting narrative. It is not mandatory.
-- It may contain one or multiple first names (for example "Bruce and Colton").
-- Best use: connect proven candidate evidence to a priority the hiring manager
-  explicitly emphasized on the supplier/Spotlight call, even if that proven
-  priority is preferred rather than mandatory. Never lead with an unproven
-  manager priority merely to satisfy the name rule.
-- If the manager explicitly calls a candidate competency the number-one/top/
-  primary/most-important priority AND the candidate directly proves it, use the
-  supported evidence of that priority by Sentence 2. Do not save the strongest manager
-  match for the closing sentence.
-- In that situation, concise language such as
-  "[First Name] directly matches George's top priority from the supplier call:
-  hands-on spec-based development" is appropriate when the transcript truly
-  supports the ranking and candidate evidence proves the competency.
-- Never use "top priority" when the transcript does not actually rank it that way.
-- Natural pattern:
-  "This combination gives Arunabh the hands-on testing and automation background
-  Mark emphasized on the supplier call, with the technical depth to support
-  structured testing of Freddie Mac's data-modeling platform."
-- Do NOT use the name merely for decoration or claim the manager emphasized
-  something unless STRUCTURED REQUISITION INTELLIGENCE actually supports it.
-- If the name is BLANK, do not invent or infer a hiring-manager name.
-- Do NOT substitute the VNDLY Resource Manager for the hiring manager unless the
-  transcript itself explicitly labels that person as Hiring Manager.
+SUPPLIER-CALL PARTICIPANT RULE:
+- When SPOTLIGHT HIRING MANAGER NAME identifies actual speakers who gave substantive
+  guidance, naturally connect a supported candidate strength to what they described.
+  Use their first names, not an unrelated VNDLY resource manager or MSP name.
+- The candidate remains the subject. Never write "giving [manager] evidence",
+  "gives [manager] the background", or wording that reads as though the manager
+  possesses the candidate's experience. Do not address or explain the role to the MSP.
+- For example: "Her experience coordinating concurrent automation projects and
+  reporting to senior leadership aligns closely with the role Bruce and Colton
+  described on the supplier call." Vary the structure naturally; this is not a template.
+- Do not announce the manager's priorities separately or say "the resume documents",
+  "in the vetting responses", "candidate clarifications", or similar evidence-audit language.
+- If no reliable speaker is identified, omit the name. Never invent attribution.
+- If the manager clearly ranks a supported competency first, show the candidate's
+  concrete proof by Sentence 2. Never claim a ranking absent from the call.
 
 REQUIREMENT PRIORITY:
 - Start from the CURRENT substantive requirement hierarchy in STRUCTURED
@@ -14291,7 +14384,9 @@ Return ONLY:
     )
 
     fred_record_qa("initial_comments", {"text": vndly_summary, "errors": vndly_summary_errors})
-    if vndly_summary_errors:
+    actionable_comment_errors = [e for e in vndly_summary_errors
+        if "distinctive role-source term(s) absent" not in e]
+    if actionable_comment_errors:
         repaired_summary = fred_repair_vndly_summary(
             api_key,
             candidate_name,
@@ -14305,6 +14400,8 @@ Return ONLY:
         )
 
         if isinstance(repaired_summary, dict):
+            prior_comments, prior_evidence = vndly_summary, vndly_summary_evidence
+            prior_errors = list(vndly_summary_errors)
             vndly_summary = fred_clean_vndly_submission_summary(
                 repaired_summary.get("VNDLY_SUMMARY", ""),
                 candidate_name,
@@ -14327,6 +14424,12 @@ Return ONLY:
             vndly_context,
         )
 
+        if isinstance(repaired_summary, dict):
+            old_hard = sum(fred_grounding_error_is_hard(e) for e in prior_errors)
+            new_hard = sum(fred_grounding_error_is_hard(e) for e in vndly_summary_errors)
+            if new_hard > old_hard or not vndly_summary.strip():
+                fred_record_qa("comments_repair_rejected", {"proposed": vndly_summary, "errors": vndly_summary_errors})
+                vndly_summary, vndly_summary_evidence, vndly_summary_errors = prior_comments, prior_evidence, prior_errors
     fred_record_qa("comments_after_first_repair", {"text": vndly_summary, "errors": vndly_summary_errors})
     if vndly_summary_errors:
         hard_vndly_errors = [
@@ -15484,6 +15587,8 @@ def fred_v81_resume_priority_plan(req, candidate_source):
     result = []; seen = set()
     for item in priorities:
         family = fred_vndly_skill_family(item["skill_name"]) or fred_normalize_skill_name(item["skill_name"])
+        if fred_normalize_skill_name(item["skill_name"]) in {"conflict management", "conflict resolution"}:
+            family = "conflict_coordination"
         if family in seen:
             continue
         result.append(item); seen.add(family)
@@ -15532,8 +15637,11 @@ def fred_grounding_audit_prompt(
 Return valid JSON ONLY.
 
 You are the FINAL FACT-CHECKER for a Freddie Mac VNDLY resume submission.
-This is separate from the recruiter-writing pass. Accuracy and current hiring-
-manager relevance are more important than preserving draft wording.
+This is separate from the recruiter-writing pass. Preserve accurate, relevant,
+well-written draft wording by default. Change only a specific factual, coverage,
+or writing problem. Do not rewrite strong prose simply to paraphrase it.
+Sentence 1 MUST start with the candidate's actual FIRST NAME from the draft/source.
+Never replace it with a nameless occupational fragment or another person's name.
 
 CURRENT DATE: {current_date}
 PYTHON-CALCULATED TOTAL PROFESSIONAL EXPERIENCE:
@@ -15571,6 +15679,8 @@ Examples:
   evidence makes it independently important.
 - Manager says Power Platform familiarity is nice to have -> do not label it a
   Must Have and do not assign Power Platform unless candidate evidence proves it.
+  When prior hands-on platform experience is confirmed, preserve it when relevant,
+  without inferring specific applications or current proficiency.
 - Role wants executive reporting -> do not say candidate owned executive
   reporting unless the resume or candidate-confirmed clarification proves it.
 
@@ -16138,7 +16248,8 @@ def fred_finalize_grounded_tailoring(data):
                 seen.add(key)
                 if len(detail_names) >= 6:
                     break
-            output[f"SKILLDETAILS{idx}"] = ", ".join(detail_names)
+            output[f"_SKILLDETAIL_ITEMS{idx}"] = detail_names
+            output[f"SKILLDETAILS{idx}"] = fred_cap_skill_details(detail_names, max_items=6)
         else:
             output[f"SKILL{idx}"] = ""
             output[f"SKILLDETAILS{idx}"] = ""
@@ -16735,6 +16846,43 @@ def fred_repair_summary_identity_phrase(
     return cleaned
 
 
+def fred_ensure_summary_candidate_name(summary, candidate_name):
+    """Restore the recruiter-entered first name on an already grounded summary.
+
+    Grammar-preserving repairs only; do not generate new factual claims. An
+    unrecognized opening fails closed instead of silently shipping a nameless
+    summary. This helper is never used by another client.
+    """
+    text = str(summary or "").strip()
+    first = str(candidate_name or "").strip().split()
+    if not first or not text:
+        raise RuntimeError("Freddie Summary requires candidate name and nonempty text.")
+    first = first[0]
+    full = str(candidate_name).strip()
+    text = re.sub(r"^" + re.escape(full) + r"(?=\b|['’])", lambda _: first, text, count=1, flags=re.I)
+    if re.match(r"^" + re.escape(first) + r"(?=\b|['’])", text, re.I):
+        return re.sub(r"^" + re.escape(first) + r"(?=\b|['’])", lambda _: first, text, count=1, flags=re.I)
+    subject = re.match(r"^(?:he|she|they|the candidate|this candidate)\s+(is|are|has|have|brings|bring|offers|offer|possesses|possess|leads|lead|works|work|specializes|specialize)\b", text, re.I)
+    if subject:
+        verb = subject.group(1).lower()
+        verb = {"are":"is", "have":"has", "bring":"brings", "offer":"offers", "possess":"possesses", "lead":"leads", "work":"works", "specialize":"specializes"}.get(verb, verb)
+        return first + " " + verb + text[subject.end():]
+    # Explicit article or an opening occupational noun phrase; retain its text.
+    if re.match(r"^(?:a|an)\s+", text, re.I):
+        return first + " is " + text[0].lower() + text[1:]
+    head = re.split(r"[,.;]|\b(?:with|who|whose|combining|specializing|focused|bringing)\b", text, maxsplit=1, flags=re.I)[0].strip()
+    if len(head.split()) <= 14 and re.search(r"\b(?:engineer|developer|analyst|architect|scientist|specialist|manager|director|administrator|consultant|owner|lead|leader|coordinator|writer|designer|tester|auditor|accountant|professional|strategist|advisor|adviser|practitioner)\b$", head, re.I):
+        if re.match(r"^(?:experienced|accomplished|seasoned|senior|junior|principal|technical|business|financial|software|program|product|project|data|quality|applied|certified|enterprise|full|highly)\b", text, re.I):
+            if not text.split()[0].isupper():
+                text = text[0].lower() + text[1:]
+        # Common initialisms pronounced with an initial vowel sound.
+        article = "an" if re.match(r"^[aeiouAEIOU]", text) or re.match(r"^[FHLMNRSX][A-Z0-9/.-]+\b", text) else "a"
+        if re.match(r"(?i)^(?:uat|user|university|unique|unified|european|one)\b", text):
+            article = "a"
+        return f"{first} is {article} {text}"
+    raise RuntimeError("Freddie Summary opening could not be safely repaired to include the candidate's name; review required.")
+
+
 def fred_clean_summary(summary, candidate_name):
     """
     Final deterministic cleanup for Freddie Mac summaries.
@@ -16855,7 +17003,7 @@ def fred_ensure_secondary_jd_skill_coverage(
                     + str(data.get(f"SKILLDETAILS{i}", ""))
                 ).casefold()
                 details = [
-                    x.strip() for x in str(data.get(f"SKILLDETAILS{i}", "")).split(",")
+                    x.strip() for x in data.get(f"_SKILLDETAIL_ITEMS{i}", str(data.get(f"SKILLDETAILS{i}", "")).split(","))
                     if x.strip()
                 ]
                 if not str(data.get(f"SKILL{i}", "")).strip() or len(details) >= 6:
@@ -16868,10 +17016,11 @@ def fred_ensure_secondary_jd_skill_coverage(
             if best_row is not None:
                 key = f"SKILLDETAILS{best_row}"
                 details = [
-                    x.strip() for x in str(data.get(key, "")).split(",") if x.strip()
+                    x.strip() for x in data.get(f"_SKILLDETAIL_ITEMS{best_row}", str(data.get(key, "")).split(",")) if x.strip()
                 ]
                 details.append("User Stories")
-                data[key] = ", ".join(details[:6])
+                data[f"_SKILLDETAIL_ITEMS{best_row}"] = details[:6]
+                data[key] = fred_cap_skill_details(details, max_items=6)
 
     return data
 
@@ -18362,6 +18511,9 @@ ORIGINAL RESUME:
                 data = _freddie_group_explicit_client_assignments(data, _source_blocks_for_text(raw_text))
                 data = enforce_source_fidelity(data, raw_text, 'Freddie Mac')
                 data['Education'] = _freddie_recover_degree_only_entries(data.get('Education', []), _source_blocks_for_text(raw_text))
+                title_echoes = _freddie_remove_undated_title_echoes(data.get('Experience', []))
+                if title_echoes:
+                    fred_record_qa('undated_title_echoes_removed', title_echoes)
                 freddie_presentation = _freddie_source_presentation(data.get('Experience', []), _source_blocks_for_text(raw_text))
 
                 name = re.sub(r"\s+", " ", Candidate_Name.strip())
@@ -19578,7 +19730,9 @@ FULL ORIGINAL RESUME
                     candidate_clarifications=freddie_grounding_clarifications,
                 )
 
-                if freddie_grounding_errors:
+                actionable_grounding_errors = [e for e in freddie_grounding_errors
+                    if "contains distinctive role-source term(s) absent" not in e]
+                if actionable_grounding_errors:
                     pre_repair_data = copy.deepcopy(audited_summary_data)
                     pre_repair_errors = list(freddie_grounding_errors)
                     audited_summary_data = fred_generate_json(
@@ -19671,6 +19825,9 @@ FULL ORIGINAL RESUME
                             + " | ".join(freddie_grounding_errors[:8])
                         )
 
+                if len([x for x in audited_summary_data.get("SUMMARY_SENTENCES", [])
+                        if isinstance(x, dict) and str(x.get("text", "")).strip()]) != 4:
+                    fred_review_warning("Freddie Summary requires manual review: four complete audited sentences not retained.")
                 final_priority_plan = fred_v81_resume_priority_plan(req_analysis,
                     fred_candidate_evidence_text(raw_text, freddie_grounding_clarifications))
                 final_coverage_issues = fred_v81_resume_coverage_issues(audited_summary_data, final_priority_plan)
@@ -19727,11 +19884,12 @@ FULL ORIGINAL RESUME
                     selected_vndly_context,
                 )
 
-                if not final_summary:
-                    raise RuntimeError(
-                        "The Freddie optimization step returned no "
-                        "candidate Summary."
-                    )
+                # The independent audit can remove the name even when the
+                # writing prompt required it. Guarantee the final opening.
+                original_summary_opening = final_summary
+                final_summary = fred_ensure_summary_candidate_name(final_summary, name)
+                if final_summary != original_summary_opening:
+                    fred_record_qa("summary_name_recovery", {"before": original_summary_opening, "after": final_summary})
 
                 # Source history remains immutable. Optional verified order-only
                 # presentation ranking happens later, after source verification.
@@ -19758,7 +19916,7 @@ FULL ORIGINAL RESUME
                 for skill_num in range(1, 5):
                     details_key = f"SKILLDETAILS{skill_num}"
                     summary_data[details_key] = fred_cap_skill_details(
-                        summary_data.get(details_key, ""),
+                        summary_data.get(f"_SKILLDETAIL_ITEMS{skill_num}", summary_data.get(details_key, "")),
                         max_items=6,
                     )
 
@@ -19808,6 +19966,8 @@ FULL ORIGINAL RESUME
                                 "former_freddie_cw_or_employee": Former_CW,
                                 "rehire_eligibility_check_completed": Eligibility,
                                 "interview_availability": Interview,
+                                "unrestricted_us_work_authorization": Auth_US,
+                                "sponsorship_required": Sponsorship,
                             },
                             candidate_clarifications=freddie_grounding_clarifications,
                         )
