@@ -1,3 +1,4 @@
+# v81 FREDDIE STRENGTHS-FIRST COMMENTS + VETTING EVIDENCE + VNDLY COVERAGE + QA
 # v80 FANNIE EXACT ROLE TITLE RECOVERY + PRIORITY-PRESERVING REPAIR
 # v79 FANNIE INVENTORY FIDELITY + RELEVANCE-FIRST TAILORING + CONTEXT + EVIDENCE QA
 # v78 FANNIE SOURCE-ANCHORED SKILL TENURE + CURRENT EMPLOYMENT DATES
@@ -2884,6 +2885,25 @@ def _freddie_degree_key(value):
     return text.strip()
 
 
+def _freddie_dedupe_incomplete_education(education):
+    rows = [dict(row) for row in (education or []) if isinstance(row, dict)]
+    complete = [r for r in rows if str(r.get('School', '')).strip() and str(r.get('Degree', '')).strip()]
+    result = []
+    for row in rows:
+        if not str(row.get('School', '')).strip():
+            key = _freddie_degree_key(row.get('Degree', ''))
+            matches = [r for r in complete if key and key in {
+                _freddie_degree_key(r['Degree']),
+                _freddie_degree_key(str(r['Degree']) + ' ' + str(r['School'])),
+            }]
+            # Do not remove a separate dated/status-specific credential.
+            if len(matches) == 1 and all(not str(row.get(k, '') or '').strip() or row.get(k) == matches[0].get(k)
+                                         for k in row if k not in {'School','Degree'}):
+                continue
+        result.append(row)
+    return result
+
+
 def _freddie_recover_degree_only_entries(education, blocks):
     """Restore clear degree-only lines in an explicit Education section.
 
@@ -2922,7 +2942,7 @@ def _freddie_recover_degree_only_entries(education, blocks):
                     insert_at = j
                     break
             result.insert(insert_at, {'School': '', 'Degree': degree})
-    return result
+    return _freddie_dedupe_incomplete_education(result)
 
 
 def _freddie_group_explicit_client_assignments(data, blocks):
@@ -4105,7 +4125,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v80"
+_FORMATTER_BUILD_VERSION = "v81"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4642,6 +4662,9 @@ def notify_formatter_usage(
     if client.casefold() == "fannie mae" and state.get("fannie_qa_details"):
         body_lines.extend(["", f"FANNIE SOURCE INVENTORY / TAILORING QA DETAILS ({_FORMATTER_BUILD_VERSION}):",
                            json.dumps(state["fannie_qa_details"], ensure_ascii=False, indent=2)])
+    if client.casefold() == "freddie mac" and state.get("freddie_qa_details"):
+        body_lines.extend(["", "FREDDIE TAILORING / VNDLY QA DETAILS:",
+                           json.dumps(state["freddie_qa_details"], ensure_ascii=False, indent=2, default=str)])
     if warnings:
         body_lines.extend(["", "WARNINGS RECORDED DURING THIS RUN:"])
         for index, warning in enumerate(warnings, start=1):
@@ -10061,6 +10084,10 @@ def fred_load_vndly_skill_catalog(path=FREDDIE_VNDLY_SKILLS_FILENAME):
     for item in FREDDIE_CONFIRMED_VNDLY_SKILL_RECORDS:
         add_record(item)
 
+    # v81: verified selectable labels from actual Freddie submissions; IDs unknown.
+    for label in ['Budgeting', 'Business Case Development', 'Business Process Reengineering', 'Confluence', 'Cross-Functional Leadership', 'Executive Communications', 'Financial Modeling', 'Financial Planning', 'Governance', 'PMO', 'Portfolio Management', 'Process Development', 'Roadmap Development', 'Strategic Planning', 'Prompt Engineering', 'LLMOps', 'AI Agents', 'Applied AI', 'Anomaly Detection', 'Root Cause Analysis (RCA)', 'FastAPI', 'Hugging Face', 'Pandas', 'NumPy', 'Artificial Intelligence', 'Predictive Analytics', 'Fraud detection', 'Conflict Management', 'Conflict Resolution', 'Defect Management', 'Functional Testing', 'Requirements Traceability Matrix (RTM)', 'Test Case Development', 'Test Execution', 'Test Planning', 'Test Strategy', 'Anti-Money Laundering (AML)', 'Auditing', 'Bank Reconciliation', 'Compliance', 'Data Entry', 'Know Your Customer (KYC)', 'OFAC', 'Wire Transfers']:
+        add_record({"id": None, "skill_name": label, "catalog_tier": "canonical_preferred"})
+
     return sorted(
         merged.values(),
         key=lambda item: str(item.get("skill_name", "")).casefold(),
@@ -10370,6 +10397,7 @@ def fred_grounding_error_is_hard(error_text):
     """Only genuine fabrication/scope/exclusion issues are blocking safety issues."""
     value = str(error_text or "").casefold()
     hard_markers = [
+        "inappropriate negative candidate positioning",
         "unsupported high-impact claim",
         "unsupported named identifier",
         "unsupported identifier",
@@ -10482,6 +10510,37 @@ def fred_clean_candidate_clarifications(value):
     result = "\n".join(cleaned_lines).strip()
     result = re.sub(r"\n{3,}", "\n\n", result)
     return result
+
+
+_FRED_SECONDARY_EVIDENCE_MARKER = "\n\nCANDIDATE-CONFIRMED CLARIFICATIONS / FOLLOW-UP ANSWERS:\n"
+
+
+def fred_record_qa(key, value):
+    state = _formatter_active_run("Freddie Mac")
+    if state is not None:
+        state.setdefault("freddie_qa_details", {})[key] = copy.deepcopy(value)
+        st.session_state[_formatter_run_state_key("Freddie Mac")] = state
+
+
+def fred_review_warning(message, details=""):
+    # Record even when optional diagnostic email is not configured.
+    _record_formatter_run_warning("Freddie Mac", message, technical_details=str(details))
+
+
+def fred_candidate_answer_evidence(vetting_pairs):
+    """Take answer fields only, never question text; keep exact wording."""
+    return "\n\n".join(str(p.get("answer", "")).strip() for p in (vetting_pairs or [])
+                         if isinstance(p, dict) and str(p.get("answer", "")).strip())
+
+
+def fred_positive_secondary_evidence(value):
+    """Conservative lexical gate for performed/confirmed facts, not a semantic verifier.
+    Omit clearly negative, hypothetical or interrogative clauses from manual skill proof.
+    Original answers remain verbatim in Word and in the AI evidence/audit prompts.
+    """
+    segments = re.split(r"(?<=[.!?])\s+|\n+|;\s+", str(value or ""))
+    return "\n".join(part.strip() for part in segments if part.strip()
+        and not re.search(r"(?i)\?|\b(?:never|no experience|not familiar|not used|not worked|not have|haven['’]t|hasn['’]t|didn['’]t|do not|does not|would|could|might|hypothetically|theoretically|willing to learn|learning only|limited to training)\b", part))
 
 
 def fred_candidate_evidence_text(resume_text, candidate_clarifications=""):
@@ -11262,7 +11321,7 @@ def fred_extract_work_history_text(raw_resume_text):
     resume (including a top-level skills inventory) count as dated work-history
     evidence.
     """
-    text = str(raw_resume_text or "")
+    text = str(raw_resume_text or "").split(_FRED_SECONDARY_EVIDENCE_MARKER, 1)[0]
     if not text:
         return ""
 
@@ -11366,7 +11425,306 @@ def fred_workday_vndly_aliases(skill_name):
     }.get(fred_normalize_skill_name(skill_name), [])
 
 
+_FRED_V81_CANDIDATE_ALIASES = {'user acceptance testing (uat)': ['uat', 'user acceptance testing'],
+ 'quality assurance (qa)': ['qa', 'quality assurance'],
+ 'microsoft excel': ['excel', 'microsoft excel'],
+ 'microsoft powerpoint': ['powerpoint', 'power point'],
+ 'requirements traceability matrix (rtm)': ['rtm',
+                                            'requirements traceability matrix',
+                                            'requirements traceability'],
+ 'anti-money laundering (aml)': ['aml', 'anti-money laundering'],
+ 'know your customer (kyc)': ['kyc', 'know your customer'],
+ 'root cause analysis (rca)': ['root cause analysis',
+                               'root-cause analysis',
+                               'root-cause investigation',
+                               'root cause investigation',
+                               'rca'],
+ 'bank reconciliation': ['bank reconciliation', 'bank reconciliations'],
+ 'wire transfers': ['wire transfer', 'wire transfers', 'wire processing'],
+ 'auditing': ['audit', 'audits', 'auditing'],
+ 'program management': ['program management', 'program manager', 'program managers', 'enterprise pmo'],
+ 'enterprise program management': ['enterprise program management',
+                                   'enterprise pmo',
+                                   'enterprise program governance'],
+ 'pmo': ['pmo', 'program management office', 'project management office'],
+ 'executive communications': ['executive communications',
+                              'executive communication',
+                              'presentations to senior leadership',
+                              'presented to senior leadership',
+                              'c-suite reporting'],
+ 'financial modeling': ['financial model',
+                        'financial models',
+                        'financial modeling',
+                        'financial modelling'],
+ 'financial planning': ['financial planning', 'financial plan', 'financial plans'],
+ 'budgeting': ['budgeting', 'budget planning', 'budget management', 'managed budgets', 'program budget'],
+ 'business case development': ['business case development',
+                               'developed business cases',
+                               'developed a business case',
+                               'built business cases',
+                               'developed and presented a business case'],
+ 'business process improvements': ['business process improvements',
+                                   'business process improvement',
+                                   'business process reengineering',
+                                   'process improvement',
+                                   'process improvements',
+                                   'operating-model redesign'],
+ 'business process reengineering': ['business process reengineering', 'process reengineering'],
+ 'process development': ['process development',
+                         'process design',
+                         'developed processes',
+                         'designed processes',
+                         'designed operating models',
+                         'established governance processes'],
+ 'roadmap development': ['roadmap development',
+                         'delivery roadmap',
+                         'enterprise roadmap',
+                         'developed roadmaps',
+                         'defined roadmap'],
+ 'portfolio management': ['portfolio management',
+                          'portfolio governance',
+                          'managed portfolio',
+                          'managed a portfolio'],
+ 'cross-functional leadership': ['cross-functional leadership',
+                                 'led cross-functional',
+                                 'managed cross-functional',
+                                 'influenced cross-functional'],
+ 'governance': ['governance'],
+ 'strategic planning': ['strategic planning', 'strategic plans', 'strategic plan'],
+ 'agentic ai development': ['agentic ai development',
+                            'agentic data engineering solutions',
+                            'agentic ai solutions',
+                            'agentic workflows'],
+ 'ai agents': ['ai agents', 'ai agent', 'agentic workflows', 'multi-agent'],
+ 'applied ai': ['applied ai',
+                'ai-powered solutions',
+                'ai applications',
+                'llm applications',
+                'agentic data engineering solutions'],
+ 'artificial intelligence': ['artificial intelligence', 'generative ai', 'agentic ai', 'ai/ml'],
+ 'prompt engineering': ['prompt engineering',
+                        'prompt development',
+                        'prompt design',
+                        'prompt refinement'],
+ 'llmops': ['llmops', 'llm ops'],
+ 'fraud detection': ['fraud detection',
+                     'fraudulent activities',
+                     'fraudulent activity',
+                     'fraud red flags',
+                     'fraud-related red flags'],
+ 'defect management': ['defect management',
+                       'defect lifecycle',
+                       'defect triage',
+                       'defect tracking',
+                       'defect logging'],
+ 'test case development': ['test case development',
+                           'developed test cases',
+                           'created test cases',
+                           'designed test cases',
+                           'wrote test cases'],
+ 'test execution': ['test execution',
+                    'executed test cases',
+                    'executed uat',
+                    'performed uat',
+                    'executed tests'],
+ 'test planning': ['test planning', 'test plan', 'test plans', 'test strategy'],
+ 'test strategy': ['test strategy', 'test strategies'],
+ 'functional testing': ['functional testing', 'functional tests'],
+ 'data quality': ['data quality',
+                  'quality rule',
+                  'quality checks',
+                  'reconciliation',
+                  'reconciliations',
+                  'data validation',
+                  'record validation'],
+ 'data validation': ['data validation',
+                     'validate data',
+                     'validated data',
+                     'validating business data',
+                     'validating data',
+                     'validation',
+                     'validations',
+                     'reconciliation',
+                     'reconciliations'],
+ 'data analysis': ['data analysis',
+                   'data analytics',
+                   'analyzed data',
+                   'analyzing data',
+                   'analytical solutions',
+                   'analyzed industry trends',
+                   'performance metrics'],
+ 'stakeholder management': ['stakeholder management',
+                            'stakeholder alignment',
+                            'stakeholder engagement',
+                            'stakeholder relationships',
+                            'stakeholder coordination'],
+ 'requirements analysis': ['requirements analysis',
+                           'analyzed requirements',
+                           'reviewed requirements',
+                           'requirements gathering',
+                           'business requirements analysis'],
+ 'conflict management': ['conflict management', 'conflict resolution', 'resolved conflicts'],
+ 'conflict resolution': ['conflict resolution', 'resolved conflicts'],
+ 'advanced sql': ['advanced sql',
+                  'window functions',
+                  'analytical sql',
+                  'lag, lead',
+                  'query tuning',
+                  'sql performance tuning'],
+ 'advanced excel': ['advanced excel', 'excel (advanced)'],
+ 'financial services industry': ['financial services', 'banking'],
+ 'data entry': ['data entry', 'entered data', 'entered records', 'keyed data', 'input data'],
+ 'compliance': ['compliance', 'regulatory compliance'],
+ 'predictive analytics': ['predictive analytics', 'predictive modeling', 'predictive models']}
+_FRED_V81_ROLE_ALIASES = {'user acceptance testing (uat)': ['uat', 'user acceptance testing'],
+ 'quality assurance (qa)': ['qa', 'quality assurance', 'quality assurance', 'quality testing'],
+ 'microsoft excel': ['excel'],
+ 'microsoft powerpoint': ['powerpoint'],
+ 'requirements traceability matrix (rtm)': ['rtm', 'requirements traceability'],
+ 'anti-money laundering (aml)': ['aml'],
+ 'know your customer (kyc)': ['kyc'],
+ 'root cause analysis (rca)': ['root cause analysis',
+                               'root-cause investigation',
+                               'root cause investigation'],
+ 'bank reconciliation': ['bank reconciliation', 'bank reconciliations'],
+ 'wire transfers': ['wire transfers', 'wire transfer'],
+ 'auditing': ['audit'],
+ 'program management': ['program management', 'program manager', 'program specialist', 'pmo'],
+ 'enterprise program management': ['enterprise program management', 'enterprise pmo'],
+ 'pmo': ['pmo', 'program management office'],
+ 'executive communications': ['executive communications',
+                              'executive communication',
+                              'communication with leadership'],
+ 'financial modeling': ['financial model'],
+ 'financial planning': ['financial planning', 'program financial planning'],
+ 'budgeting': ['budgeting', 'budget', 'budgets'],
+ 'business case development': ['business case development'],
+ 'business process improvements': ['business process improvements'],
+ 'business process reengineering': ['business process reengineering'],
+ 'process development': ['process development', 'develop processes', 'design processes'],
+ 'roadmap development': ['roadmap development', 'roadmaps', 'roadmap'],
+ 'portfolio management': ['portfolio management'],
+ 'cross-functional leadership': ['cross-functional leadership'],
+ 'governance': ['governance'],
+ 'strategic planning': ['strategic planning'],
+ 'agentic ai development': ['agentic ai development', 'agentic ai', 'agentic workflows'],
+ 'ai agents': ['ai agents'],
+ 'applied ai': ['applied ai'],
+ 'artificial intelligence': ['artificial intelligence', 'ai'],
+ 'prompt engineering': ['prompt engineering',
+                        'llm prompts',
+                        'refining prompts',
+                        'designing prompts',
+                        'design and refine prompts',
+                        'prompt design',
+                        'prompt refinement',
+                        'designing, testing, and refining prompts',
+                        'designing, testing and refining prompts',
+                        'refine prompts',
+                        'prompt creation',
+                        'prompt development',
+                        'ai prompts',
+                        'prompting'],
+ 'llmops': ['llmops', 'llm ops'],
+ 'fraud detection': ['fraud detection', 'anti-fraud', 'fraud awareness', 'fraudulent activity'],
+ 'defect management': ['defect management',
+                       'defects',
+                       'defect tracking',
+                       'defects',
+                       'defect triage',
+                       'issue management'],
+ 'test case development': ['test case development'],
+ 'test execution': ['test execution', 'execute uat'],
+ 'test planning': ['test planning', 'test plan'],
+ 'test strategy': ['test strategy'],
+ 'functional testing': ['functional testing'],
+ 'data quality': ['data quality', 'data accuracy', 'data integrity', 'accurate records'],
+ 'data validation': ['data validation',
+                     'validate data',
+                     'validating data',
+                     'validation of supplier',
+                     'validate information',
+                     'data accuracy'],
+ 'data analysis': ['data analysis',
+                   'data analytics',
+                   'analyze data',
+                   'analysis of the data',
+                   'analytical validation',
+                   'data-focused',
+                   'data focused',
+                   'data analysis and presentation',
+                   'reporting/data analysis'],
+ 'stakeholder management': ['stakeholder management',
+                            'stakeholder engagement',
+                            'stakeholder coordination',
+                            'stakeholder alignment',
+                            'coordinate across stakeholders',
+                            'stakeholder communication'],
+ 'requirements analysis': ['requirements analysis'],
+ 'conflict management': ['conflict management',
+                         'conflict resolution',
+                         'conflicting feedback',
+                         'conflicting expectations'],
+ 'conflict resolution': ['conflict resolution', 'conflict management', 'consensus building'],
+ 'advanced sql': ['advanced sql', 'complex sql'],
+ 'advanced excel': ['advanced excel', 'pivot tables', 'pivottables', 'vlookup', 'xlookup'],
+ 'financial services industry': ['financial services'],
+ 'data entry': ['data entry'],
+ 'compliance': ['compliance'],
+ 'predictive analytics': ['predictive analytics'],
+ 'executive reporting': ['executive reporting',
+                         'leadership reporting',
+                         'executive dashboards',
+                         'reporting to leadership']}
+_FRED_V81_CONTEXT_PATTERNS = {'data quality': '\\b(?:verif\\w*|validat\\w*|check\\w*|review\\w*)\\b.{0,160}\\b(?:records?|data|documents?|information|fields?|transactions?)\\b.{0,120}\\b(?:accurac\\w*|complete\\w*|errors?|gaps?|correct\\w*)\\b|\\b(?:records?|data|documents?|information|fields?)\\b.{0,100}\\b(?:accuracy|completeness|errors '
+                 'and gaps)\\b',
+ 'data validation': '\\b(?:verif\\w*|validat\\w*|check\\w*)\\b.{0,150}\\b(?:records?|data|documents?|information|fields?|transactions?)\\b|\\b(?:records?|data|documents?|information|fields?)\\b.{0,100}\\b(?:validat\\w*|verif\\w*)\\b',
+ 'data analysis': '\\b(?:analyz\\w*|analys\\w*)\\b.{0,130}\\b(?:data|documents?|trends?|records?|metrics|information|balances)\\b',
+ 'conflict management': '\\b(?:resolv\\w*|mediat\\w*|facilitat\\w*)\\b.{0,100}\\b(?:conflict\\w*|disagree\\w*)\\b',
+ 'conflict resolution': '\\b(?:resolv\\w*|mediat\\w*|facilitat\\w*)\\b.{0,100}\\b(?:conflict\\w*|disagree\\w*)\\b',
+ 'advanced sql': '\\b(?:sql|pl/sql)\\b.{0,150}\\b(?:window functions|lag|lead|rank|materialized '
+                 'views|query optimization|query tuning)\\b|\\b(?:lag|lead|rank|window '
+                 'functions)\\b.{0,120}\\b(?:sql|pl/sql)\\b',
+ 'advanced excel': '\\bexcel\\b.{0,180}\\b(?:pivot\\s*tables?|vlookup|xlookup|power '
+                   'query|macros)\\b|\\b(?:pivot\\s*tables?|vlookup|xlookup)\\b.{0,180}\\bexcel\\b',
+ 'stakeholder management': '\\b(?:coordinat\\w*|align\\w*|engag\\w*|facilitat\\w*|manag\\w*)\\b.{0,150}\\bstakeholders?\\b',
+ 'requirements analysis': '\\b(?:review\\w*|analyz\\w*|gather\\w*|elicit\\w*)\\b.{0,120}\\brequirements\\b',
+ 'business case development': '\\b(?:develop\\w*|creat\\w*|build\\w*|built|present\\w*)\\b.{0,120}\\bbusiness '
+                              'cases?\\b',
+ 'cross-functional leadership': '\\b(?:led|lead\\w*|manag\\w*|influenc\\w*|direct\\w*)\\b.{0,120}\\bcross.functional\\b',
+ 'data entry': '\\b(?:enter\\w*|input\\w*|keyed)\\b.{0,80}\\b(?:fields?|data|records?)\\b'}
+
+
+def fred_v81_specific_evidence(skill_name, text):
+    key = fred_normalize_skill_name(skill_name)
+    aliases = _FRED_V81_CANDIDATE_ALIASES.get(key, [])
+    pattern = _FRED_V81_CONTEXT_PATTERNS.get(key)
+    if any(fred_text_contains_any(line, aliases) or (pattern and re.search(pattern, line, re.I))
+           for line in str(text or "").splitlines() if line.strip()):
+        return True
+    if key in {"conflict management", "conflict resolution"}:
+        clean = re.sub(r"\s+", " ", str(text or ""))
+        return bool(re.search(r"(?i)\b(?:stakeholders?|business users|groups? of users)\b.{0,120}\b(?:different expectations|conflicting expectations|disagreement|conflicting feedback)\b.{0,1000}\b(?:set up a discussion|facilitated a discussion|brought.{0,40}together|reached consensus|agreed on the expected behavior|resolved the disagreement)\b", clean))
+    return False
+
+
 def fred_skill_work_history_evidence(skill_name, raw_resume_text):
+    raw = str(raw_resume_text or "")
+    primary, sep, secondary = raw.partition(_FRED_SECONDARY_EVIDENCE_MARKER)
+    secondary = fred_positive_secondary_evidence(secondary)
+    work = fred_extract_work_history_text(primary)
+    if fred_v81_specific_evidence(skill_name, work):
+        return 2
+    if fred_v81_specific_evidence(skill_name, primary) or fred_v81_specific_evidence(skill_name, secondary):
+        return 1
+    primary_strength = _fred_v80_skill_work_history_evidence(skill_name, primary)
+    if primary_strength:
+        return primary_strength
+    # Secondary evidence cannot establish dated work-history strength.
+    return 1 if secondary and _fred_v80_skill_work_history_evidence(skill_name, secondary) else 0
+
+
+def _fred_v80_skill_work_history_evidence(skill_name, raw_resume_text):
     """
     Conservative deterministic check for whether a VNDLY skill is evidenced in
     the dated work-history portion of the resume rather than only in a summary
@@ -11543,31 +11901,20 @@ def fred_skill_work_history_evidence(skill_name, raw_resume_text):
 
 
 def fred_find_skill_evidence_excerpt(skill_name, raw_resume_text):
-    """
-    Return a real candidate-resume line that supports a VNDLY catalogue skill.
-
-    This is used for deterministic auditing/ranking; it never fabricates an
-    evidence sentence. Work-history lines are preferred over top-level skills.
-    """
-    full_resume = str(raw_resume_text or "")
-    work = fred_extract_work_history_text(full_resume)
-    aliases = fred_skill_aliases_for_requirement(skill_name)
-
-    for source in (work, full_resume):
-        for line in str(source).splitlines():
-            clean = re.sub(r"\s+", " ", line).strip()
-            if clean and fred_text_contains_any(clean, aliases):
+    primary, _, secondary = str(raw_resume_text or "").partition(_FRED_SECONDARY_EVIDENCE_MARKER)
+    for source in (fred_extract_work_history_text(primary), primary, fred_positive_secondary_evidence(secondary)):
+        for line in source.splitlines():
+            clean = line.strip()
+            if clean and fred_skill_work_history_evidence(skill_name, clean) > 0:
                 return clean
-
-    # Generic whole-label fallback for catalogue values not covered by an alias.
-    core = re.sub(r"\([^)]*\)", "", str(skill_name or "")).strip()
-    if core:
-        for source in (work, full_resume):
-            for line in str(source).splitlines():
-                clean = re.sub(r"\s+", " ", line).strip()
-                if clean and fred_text_contains_term(clean, core):
-                    return clean
-
+    # Multi-component labels can require separate source lines. A bounded,
+    # verbatim adjacent excerpt is accepted only if it proves the full skill.
+    for source in (primary, fred_positive_secondary_evidence(secondary)):
+        lines = source.splitlines()
+        for i in range(len(lines)-1):
+            excerpt = "\n".join(lines[i:i+(8 if fred_normalize_skill_name(skill_name) in {"conflict management", "conflict resolution"} else 3)]).strip()
+            if excerpt and len(excerpt) <= 1600 and fred_skill_work_history_evidence(skill_name, excerpt) > 0:
+                return excerpt
     return ""
 
 
@@ -11608,6 +11955,10 @@ def fred_skill_priority_category(skill_name, structured_req):
         return "preferred_job_intelligence"
 
     if fred_skill_matches_text(skill_name, explicit_must_text):
+        matching_clauses = [str(x) for x in structured_req.get("explicit_must_have_requirements", [])
+                            if fred_skill_matches_text(skill_name, str(x))]
+        if matching_clauses and all(re.search(r"(?i)\b(?:optional|not required|not necessary|nice to have|a plus|can be taught|preferred)\b", x) for x in matching_clauses):
+            return "preferred_job_intelligence"
         return "required_job_intelligence"
 
     manager_optional_lines = [
@@ -12118,10 +12469,20 @@ def fred_skill_aliases_for_requirement(skill_name):
         "sagemaker": ["sagemaker"],
         "claude code, amazon bedrock, multi-model llm, ai agents, ai chatbots": ["claude code", "amazon bedrock", "ai agents", "ai chatbots", "multi-model llm"],
     }
-    return fred_workday_vndly_aliases(skill_name) or aliases.get(key, [key])
+    if key == "finance":
+        # "financial data" alone is not an explicit finance-domain requirement.
+        return ["finance", "financial services", "finance background", "financial operations"]
+    return fred_workday_vndly_aliases(skill_name) or _FRED_V81_ROLE_ALIASES.get(key) or aliases.get(key, [key])
 
 
 def fred_skill_matches_text(skill_name, text_value):
+    key = fred_normalize_skill_name(skill_name)
+    # Compound inference must represent both dimensions; exact structured tags
+    # are classified separately and never depend on this inferred match.
+    if key == "python and ml libraries (transformers, langchain, etc.)":
+        return fred_text_contains_term(text_value, skill_name) or (
+            fred_text_contains_term(text_value, "python") and fred_text_contains_any(text_value,
+                ["ml libraries", "transformers", "langchain", "pytorch", "tensorflow"]))
     return fred_text_contains_any(
         text_value,
         fred_skill_aliases_for_requirement(skill_name),
@@ -12389,9 +12750,9 @@ def fred_apply_vndly_redundancy_control(
     structured_req = fred_coerce_structured_req(structured_req)
 
     for idx, item in enumerate(ranked_skills or []):
-        name = fred_canonical_vndly_skill_label(
-            item.get("skill_name", "")
-        )
+        exact_structured = str(item.get("source_category", "")).strip().lower() in {"exact_structured_must", "exact_structured_nice"}
+        name = (str(item.get("skill_name", "")).strip() if exact_structured else
+                fred_canonical_vndly_skill_label(item.get("skill_name", "")))
         key = fred_normalize_skill_name(name)
         if not name or key in seen:
             continue
@@ -12439,8 +12800,8 @@ def fred_apply_vndly_redundancy_control(
             "docker_label": 1,
             "test_automation": 1,
             "finance_generic": 1,
-            "data_quality_validation": 1,
-            "program_management_label": 1,
+            "data_quality_validation": 2,
+            "program_management_label": 2,
             "risk_management_label": 1,
             "sharepoint_label": 1,
             "power_platform_label": 1,
@@ -12592,7 +12953,38 @@ def fred_additional_skill_role_relevance(skill_name, structured_req, vndly_conte
         "snowflake": ["snowflake", "data warehouse", "data engineering", "data platform", "sql database"],
         "git": ["source control", "version control", "source code management", "code repositories", "code repository", "branching strategy", "pull requests", "git-based", "github", "gitlab"],
         "amazon q": ["coding agent", "coding agents", "coding assistant", "coding assistants", "ai-assisted coding"],
-        "langgraph": ["agentic workflow", "agentic workflows", "multi-agent", "multi agent", "ai agents", "orchestrator agent"],
+        "langgraph": ["agentic workflow", "agentic workflows", "multi-agent", "multi agent", "ai agents", "orchestrator agent", "llm applications", "applied ai", "ai solutions"],
+        "langchain": ["llm applications", "rag", "ai solutions", "applied ai", "generative ai", "llm prompts"],
+        "fastapi": ["python prototypes", "ai applications", "llm apis", "api integration", "python-based prototypes", "python-based", "ai solutions", "applied ai"],
+        "agentic ai development": ["applied ai", "llm applications", "ai solutions", "agentic ai"],
+        "ai agents": ["agentic ai", "agentic workflow", "ai solutions", "llm applications"],
+        "root cause analysis (rca)": ["validate outputs", "data validation", "problem-solving", "problem solving", "incident triage", "reliable outputs"],
+        "anomaly detection": ["data validation", "analytical validation", "detect anomalies", "validate outputs", "data quality"],
+        "llmops": ["llm reliability", "validate ai", "ai outputs", "hallucinations", "reliable outputs", "validation of ai", "llm evaluation", "ai output validation", "validate outputs", "llm applications"],
+        "pandas": ["data preparation", "data analysis", "data validation", "python", "data manipulation"],
+        "numpy": ["python", "data analysis", "machine learning"],
+        "hugging face": ["llm applications", "generative ai", "transformers"],
+        "power bi": ["dashboards", "executive reporting", "portfolio health", "kpi reporting"],
+        "change management": ["operating model", "operating models", "process adoption", "transformation"],
+        "microsoft powerpoint": ["executive presentation", "present to leadership", "executive communication", "leadership presentations"],
+        "microsoft excel": ["excel", "financial modeling", "financial planning", "data analysis", "spreadsheet"],
+        "portfolio management": ["enterprise pmo", "program governance", "multiple projects"],
+        "business case development": ["financial planning", "budget", "operating model"],
+        "financial modeling": ["budget", "financial planning", "program plan"],
+        "business process reengineering": ["process development", "operating model", "process improvement"],
+        "business process improvements": ["process development", "process improvement", "operating model"],
+        "cross-functional leadership": ["stakeholders", "cross-functional", "divisional coordination"],
+        "requirements traceability matrix (rtm)": ["traceability", "requirements", "uat"],
+        "test case development": ["test cases", "test scenarios", "uat planning"],
+        "test execution": ["uat", "testing cycles"],
+        "test planning": ["uat", "test strategy", "test scenarios"],
+        "bank reconciliation": ["data accuracy", "bank information", "data validation", "discrepancies"],
+        "wire transfers": ["bank information", "banking information", "anti-fraud"],
+        "anti-money laundering (aml)": ["anti-fraud", "bank information", "fraud awareness"],
+        "know your customer (kyc)": ["anti-fraud", "valid contacts", "bank information"],
+        "ofac": ["anti-fraud", "bank information", "compliance"],
+        "auditing": ["data accuracy", "data quality", "compliance"],
+        "data entry": ["data entry", "record maintenance", "supplier profiles"],
     }
     terms = adjacency.get(key, [])
     return fred_text_contains_any(role_text, terms) if terms else False
@@ -12614,6 +13006,7 @@ def fred_rerank_vndly_skills_by_evidence(
        formal Required skill.
     """
     rescored = []
+    rejected = []
     structured_req = fred_coerce_structured_req(structured_req)
     vndly_context = vndly_context or {}
 
@@ -12629,6 +13022,7 @@ def fred_rerank_vndly_skills_by_evidence(
 
         job_only = item.get("source") == "requisition_structured"
         if job_only and not fred_text_contains_term(raw_resume_text, name):
+            rejected.append({"skill": name, "reason": "job-only label not independently evidenced verbatim"})
             continue
         evidence_strength = fred_skill_work_history_evidence(
             name,
@@ -12637,6 +13031,7 @@ def fred_rerank_vndly_skills_by_evidence(
 
         # Absolute candidate-evidence gate.
         if evidence_strength <= 0:
+            rejected.append({"skill": name, "reason": "no candidate evidence"})
             continue
 
         copy_item = dict(item)
@@ -12645,21 +13040,18 @@ def fred_rerank_vndly_skills_by_evidence(
         # paraphrase, replace it with a deterministic real resume line rather
         # than trusting invented evidence text.
         candidate_evidence = str(copy_item.get("evidence", "") or "").strip()
-        if (
-            not candidate_evidence
-            or not fred_source_quote_found(raw_resume_text, candidate_evidence)
-            or not (
-                fred_text_contains_any(candidate_evidence, fred_workday_vndly_aliases(name))
-                if fred_workday_vndly_aliases(name)
-                else fred_claim_supported_by_evidence(name, candidate_evidence)
-            )
-        ):
+        primary, _, secondary = str(raw_resume_text or "").partition(_FRED_SECONDARY_EVIDENCE_MARKER)
+        positive_source = primary + "\n" + fred_positive_secondary_evidence(secondary)
+        if (not candidate_evidence
+            or not fred_source_quote_found(positive_source, candidate_evidence)
+            or fred_skill_work_history_evidence(name, candidate_evidence) <= 0):
             candidate_evidence = fred_find_skill_evidence_excerpt(
                 name,
                 raw_resume_text,
             )
 
         if not candidate_evidence:
+            rejected.append({"skill": name, "reason": "no verified supporting excerpt"})
             continue
         if job_only and not fred_text_contains_term(candidate_evidence, name):
             candidate_evidence = next((line.strip() for line in str(raw_resume_text).splitlines()
@@ -12682,6 +13074,7 @@ def fred_rerank_vndly_skills_by_evidence(
                 structured_req,
             )
             if not deterministic_category:
+                rejected.append({"skill": name, "reason": "excluded requirement"})
                 continue
             category = deterministic_category
             copy_item["source_category"] = category
@@ -12689,6 +13082,7 @@ def fred_rerank_vndly_skills_by_evidence(
         if category == "additional_high_value" and not fred_additional_skill_role_relevance(
             name, structured_req, vndly_context
         ):
+            rejected.append({"skill": name, "reason": "insufficient role relevance"})
             continue
 
         # Validate the role-side citation when one is required. This evidence
@@ -12728,6 +13122,7 @@ def fred_rerank_vndly_skills_by_evidence(
             )
         )
 
+    fred_record_qa("manual_skills_rerank_rejections", rejected)
     rescored.sort(key=lambda row: row[0])
     results = [row[1] for row in rescored]
     if isinstance(cap, int) and cap > 0:
@@ -13007,6 +13402,26 @@ def fred_clean_vndly_submission_summary(
     return cleaned.strip()
 
 
+def fred_vndly_negative_positioning_issues(summary):
+    """Block candidate-gap language in submission comments; internal QA is separate."""
+    patterns = [
+        r"\b(?:not|never)\s+(?:explicitly\s+|currently\s+|directly\s+|independently\s+)?(?:documented|established|demonstrated|confirmed|verified|listed|shown|evidenced|supported|provided|met|qualified)\b",
+        r"\b(?:does|do|did|has|have|had|is|are|was|were)\s+not\s+(?:explicitly\s+|directly\s+|currently\s+)?(?:document|establish|show|demonstrate|have|possess|meet|include|list|confirm|verify|support|indicate|reflect|used|worked|performed)\b",
+        r"\b(?:lack(?:s|ing)?|missing|insufficient|unverified|undocumented|unconfirmed|limited)\s+(?:the\s+|required\s+|direct\s+|prior\s+|documented\s+|relevant\s+)*(?:experience|exposure|knowledge|skills?|qualifications?|proficiency|expertise|evidence|background|tenure)\b",
+        r"\b(?:no (?:direct |prior |documented |relevant |hands-on )?experience|qualification gaps?|skill gaps?|not a match|not qualified|only transferable|has yet to (?:use|work with|demonstrate)|falls short of)\b",
+        r"\b(?:has|have|had)\s+no\s+(?:[A-Za-z0-9./+&-]+\s+){1,5}(?:experience|knowledge|proficiency|expertise)\b",
+        r"\b(?:he|she|they|candidate)\s+(?:currently\s+)?lacks?\b",
+        r"\b(?:has|have|had|candidate|he|she|they)\s+(?:lack(?:s|ed)?|is lacking)\b",
+        r"\b(?:experience|knowledge|proficiency|exposure)\s+(?:is|remains)\s+(?:limited|unverified|undocumented|unconfirmed|unclear|insufficient)\b",
+        r"\b(?:doesn't|don't|didn't|hasn't|haven't|isn't)\s+(?:document|establish|show|demonstrate|have|possess|meet|include|list|confirm|verify|support|indicate|reflect|qualified)\b",
+        r"\b(?:cannot|can't|could not|unable to)\s+(?:verify|confirm|establish|demonstrate|meet)\b",
+        r"\b(?:resume|record|evidence|documentation)\s+(?:is|remains)\s+(?:silent|unclear|incomplete)\b",
+        r"\b(?:without|absence of)\s+(?:direct |prior |documented )?(?:experience|expertise|proficiency|knowledge)\b",
+    ]
+    return ["VNDLY comments contain inappropriate negative candidate positioning: " + m.group(0)
+            for pattern in patterns for m in re.finditer(pattern, str(summary or ""), re.I)]
+
+
 def fred_validate_vndly_summary(
     summary,
     evidence_list,
@@ -13019,12 +13434,20 @@ def fred_validate_vndly_summary(
     summary = str(summary or "").strip()
     evidence_list = fred_string_list(evidence_list)
     vndly_context = vndly_context or {}
+    primary, marker, secondary = str(raw_resume_text or "").partition(_FRED_SECONDARY_EVIDENCE_MARKER)
+    if marker:
+        answer_text, fact_marker, fact_text = secondary.partition("\n\nCANDIDATE SUBMISSION FACTS:\n")
+        raw_resume_text = primary + marker + fred_positive_secondary_evidence(answer_text)
+        if fact_marker:
+            raw_resume_text += fact_marker + fact_text
+
+    errors.extend(fred_vndly_negative_positioning_issues(summary))
 
     if not summary:
-        return ["VNDLY summary is blank."]
+        return ["VNDLY summary is blank; unsupported high-impact claim check cannot be completed."]
 
     if not evidence_list:
-        errors.append("VNDLY summary has no candidate evidence.")
+        errors.append("VNDLY summary has no candidate evidence; unsupported high-impact claim check cannot be completed.")
 
     valid_evidence = []
     for evidence in evidence_list:
@@ -13036,6 +13459,8 @@ def fred_validate_vndly_summary(
                 + evidence[:120]
             )
 
+    if not valid_evidence:
+        errors.append("VNDLY summary has no verified candidate evidence; unsupported high-impact claim check cannot be completed.")
     joined_evidence = " ".join(valid_evidence)
 
     unsupported_qualifiers = fred_unsupported_high_impact_claims(
@@ -13148,10 +13573,10 @@ RULES:
   flag, use the neutral phrase "former Freddie Mac professional". Do NOT infer
   "employee", "contingent worker", or "contractor" from that ambiguous flag.
 - If SPOTLIGHT HIRING MANAGER NAME is populated and substantive manager priorities
-  exist in the supplied role intelligence, use the manager name string ONCE to
-  connect proven candidate evidence to what the manager(s) emphasized.
+  exist in the supplied role intelligence, use the manager name only if natural
+  and useful; lead with candidate proof, not a recital of manager requirements.
 - If the supplied manager guidance explicitly ranks one supported competency as
-  the top/number-one/primary/most-important priority, use the manager name + that
+  the top/number-one/primary/most-important priority, show candidate proof of that
   priority by Sentence 2 rather than saving it for the closer.
 - The candidate evidence source below contains the original resume and may also
   contain candidate-confirmed follow-up facts. Use only facts supported there.
@@ -13163,9 +13588,11 @@ RULES:
 - If a claim is not directly supported, remove or soften it rather than inventing
   evidence.
 - Lead with strongest documented match and technical proof; connect the manager
-  name to a genuinely supported priority, not an unproven one. Disclose any
-  material mandatory-skill gap briefly after strengths if needed for accuracy;
-  distinguish not documented from confirmed absence. Final sentence may explain
+  name to a genuinely supported priority, not an unproven one. Write persuasive,
+  strengths-only supplier Comments. Never advertise missing, undocumented,
+  limited or unverified qualifications. Do not imply that an unmet requirement
+  is satisfied. Remove unsupported claims; report material concerns separately
+  to the recruiter, never as candidate advocacy. Final sentence may explain
   truthful transferability to the Freddie need.
 - NEVER use an em dash.
 - Never mention "VNDLY requirements" or similar process-oriented matching language.
@@ -13194,7 +13621,11 @@ OUTPUT:
   "VNDLY_SUMMARY_EVIDENCE": [""]
 }}
 """
-    return fred_generate_json(api_key, prompt)
+    try:
+        return fred_generate_json(api_key, prompt)
+    except Exception as exc:
+        fred_review_warning("VNDLY Comments repair request failed.", str(exc))
+        return None
 
 
 def fred_build_vndly_candidate_package(
@@ -13486,8 +13917,8 @@ LENGTH / STRUCTURE:
 HIRING-MANAGER NAME RULE:
 - If SPOTLIGHT HIRING MANAGER NAME above is populated AND STRUCTURED REQUISITION
   INTELLIGENCE contains substantive current_manager_priorities, selection_feedback,
-  or role_clarifications from that supplier/Spotlight call, use that name string
-  ONCE in the Comments. This is expected, not optional.
+  or role_clarifications from that supplier/Spotlight call, mention that name only
+  when it improves the natural recruiting narrative. It is not mandatory.
 - It may contain one or multiple first names (for example "Bruce and Colton").
 - Best use: connect proven candidate evidence to a priority the hiring manager
   explicitly emphasized on the supplier/Spotlight call, even if that proven
@@ -13495,7 +13926,7 @@ HIRING-MANAGER NAME RULE:
   manager priority merely to satisfy the name rule.
 - If the manager explicitly calls a candidate competency the number-one/top/
   primary/most-important priority AND the candidate directly proves it, use the
-  manager name + that priority by Sentence 2. Do not save the strongest manager
+  supported evidence of that priority by Sentence 2. Do not save the strongest manager
   match for the closing sentence.
 - In that situation, concise language such as
   "[First Name] directly matches George's top priority from the supplier call:
@@ -13594,11 +14025,14 @@ OTHER RULES:
   falsely implies all tools/responsibilities occurred together.
 - Lead with the strongest documented role-relevant match and technical evidence,
   not a missing skill or a manager priority the candidate does not demonstrate.
-- After the supported strengths, briefly disclose material mandatory-skill gaps
-  when necessary for an accurate shortlist picture. Describe them as not
-  documented or as explicitly limited by candidate clarification; do not infer
-  absence from silence, exaggerate transferability, or turn gaps into a list of
-  weaknesses. Omit irrelevant gaps.
+- COMMENTS ARE A STRENGTHS-ONLY, truthful supplier sales narrative, never a
+  screening audit. Never advertise missing, undocumented, limited or unverified
+  qualifications, even when mandatory. Do not imply those qualifications are met.
+  Put material concerns in INTERNAL_QUALIFICATION_REVIEW, not in the Comments;
+  the recruiter must review mandatory gaps and make any required disclosures.
+- Prefer candidate-first wording over "the resume documents" or a recital of
+  manager priorities. Use distinct concrete examples and relevant supplier
+  endorsements or former-client status only when explicitly supported.
 - Do not discuss compensation, citizenship, sponsorship, submission mechanics,
   shortlisting strategy, or AI matching strategy. A concise former-Freddie/rehire
   or required-onsite availability fact may be used when it materially reduces MSP uncertainty.
@@ -13811,6 +14245,7 @@ Return ONLY:
 {{
   "VNDLY_SUMMARY": "",
   "VNDLY_SUMMARY_EVIDENCE": [""],
+  "INTERNAL_QUALIFICATION_REVIEW": [""],
   "FINAL_RECOMMENDED_VNDLY_SKILLS": [
     {{
       "skill_name": "",
@@ -13847,11 +14282,6 @@ Return ONLY:
         raw_package.get("VNDLY_SUMMARY_EVIDENCE", [])
     )
 
-    if not vndly_summary:
-        raise RuntimeError(
-            "The selected AI provider returned no VNDLY submission summary."
-        )
-
     vndly_summary_errors = fred_validate_vndly_summary(
         vndly_summary,
         vndly_summary_evidence,
@@ -13860,6 +14290,7 @@ Return ONLY:
         vndly_context,
     )
 
+    fred_record_qa("initial_comments", {"text": vndly_summary, "errors": vndly_summary_errors})
     if vndly_summary_errors:
         repaired_summary = fred_repair_vndly_summary(
             api_key,
@@ -13896,6 +14327,7 @@ Return ONLY:
             vndly_context,
         )
 
+    fred_record_qa("comments_after_first_repair", {"text": vndly_summary, "errors": vndly_summary_errors})
     if vndly_summary_errors:
         hard_vndly_errors = [
             error for error in vndly_summary_errors
@@ -13932,6 +14364,7 @@ Return ONLY:
                     structured_req,
                     vndly_context,
                 )
+                fred_record_qa("comments_second_repair", {"text": candidate, "errors": candidate_errors})
                 candidate_hard = [
                     error for error in candidate_errors
                     if fred_grounding_error_is_hard(error)
@@ -13942,23 +14375,30 @@ Return ONLY:
                     hard_vndly_errors = []
 
         if hard_vndly_errors:
-            # Use the already-grounded coherent resume Summary rather than
-            # splicing raw resume fragments. This preserves readable English.
-            vndly_summary = fred_clean_vndly_submission_summary(
-                resume_summary, candidate_name, candidate_submission_facts
-            )
-            vndly_summary = fred_suppress_total_career_years(
-                vndly_summary, calculated_total_experience, vndly_context
-            )
-            print(
-                "Freddie VNDLY hard safety fallback used coherent resume summary: "
-                + " | ".join(hard_vndly_errors[:6])
-            )
+            fred_review_warning("VNDLY Comments failed evidence or positioning checks after repair; withheld.", hard_vndly_errors)
+            vndly_summary = ""
+            fred_record_qa("comments_unresolved_hard_errors", hard_vndly_errors)
         else:
             print(
                 "Freddie VNDLY soft grounding diagnostics accepted after repair: "
                 + " | ".join(vndly_summary_errors[:6])
             )
+
+    # v81 final gate also covers the fallback. Never publish negative comments.
+    final_comment_issues = fred_vndly_negative_positioning_issues(vndly_summary)
+    if final_comment_issues or not vndly_summary.strip():
+        fred_review_warning("VNDLY Comments require manual review; automatic comments withheld.", final_comment_issues)
+        vndly_summary = ""
+    fred_record_qa("final_comments", {"text": vndly_summary, "validation_issues": final_comment_issues,
+        "internal_qualification_review": fred_string_list(raw_package.get("INTERNAL_QUALIFICATION_REVIEW", []))})
+    fred_record_qa("manual_skills_inputs", {"raw_must": raw_must, "raw_nice": raw_nice,
+        "resolved_must": selected_must_items, "resolved_nice": selected_nice_items,
+        "role_analysis": structured_req, "catalog_count": len(catalog),
+        "initial_ai_recommendations": raw_package.get("FINAL_RECOMMENDED_VNDLY_SKILLS", [])})
+    if raw_package.get("INTERNAL_QUALIFICATION_REVIEW"):
+        review = [x for x in fred_string_list(raw_package.get("INTERNAL_QUALIFICATION_REVIEW")) if x.strip()]
+        if review:
+            fred_record_qa("internal_qualification_review", review)
 
     ranked_skill_pool = fred_build_final_ranked_vndly_skills(
         raw_package.get(
@@ -13968,9 +14408,10 @@ Return ONLY:
         selected_must_items,
         selected_nice_items,
         catalog,
-        cap=FREDDIE_VNDLY_SKILL_POOL_LIMIT,
+        cap=None,
     )
 
+    fred_record_qa("manual_skills_catalog_validated", ranked_skill_pool)
     ranked_skill_pool = fred_supplement_priority_skills(
         ranked_skill_pool,
         structured_req,
@@ -13988,14 +14429,16 @@ Return ONLY:
         vndly_context,
     )
 
+    fred_record_qa("manual_skills_supplemented", ranked_skill_pool)
     evidence_ranked_skills = fred_rerank_vndly_skills_by_evidence(
         ranked_skill_pool,
         candidate_evidence_text,
         structured_req=structured_req,
         vndly_context=vndly_context,
-        cap=FREDDIE_VNDLY_SKILL_POOL_LIMIT,
+        cap=None,
     )
 
+    fred_record_qa("manual_skills_evidence_ranked", evidence_ranked_skills)
     ranked_skills = fred_apply_vndly_redundancy_control(
         evidence_ranked_skills,
         structured_req,
@@ -14024,6 +14467,22 @@ Return ONLY:
         cap=None,
     )
 
+    fred_record_qa("manual_skills_final", ranked_skills)
+    final_keys = {fred_normalize_skill_name(x.get("skill_name")) for x in ranked_skills}
+    fred_record_qa("manual_skills_post_rerank_removals", [
+        {"skill_name": x.get("skill_name"), "source_category": x.get("source_category"),
+         "reason": "removed during final redundancy or low-value pruning"}
+        for x in evidence_ranked_skills if fred_normalize_skill_name(x.get("skill_name")) not in final_keys])
+    unresolved_exact = [x.get("skill_name") for x in selected_must_items + selected_nice_items
+                        if fred_normalize_skill_name(x.get("skill_name")) not in final_keys]
+    fred_record_qa("structured_skills_not_selected", unresolved_exact)
+    unresolved_must = [x.get("skill_name") for x in selected_must_items
+                        if fred_normalize_skill_name(x.get("skill_name")) not in final_keys]
+    internal_review = fred_string_list(raw_package.get("INTERNAL_QUALIFICATION_REVIEW", []))
+    internal_review.extend("Review exact VNDLY Must Have not selected: " + str(x) for x in unresolved_must)
+    if internal_review:
+        fred_record_qa("internal_qualification_review", internal_review)
+        fred_review_warning("Internal Freddie qualification review required (separate from VNDLY Comments).", internal_review)
     grouped_skills = fred_split_ranked_vndly_skills(
         ranked_skills
     )
@@ -14033,6 +14492,7 @@ Return ONLY:
             candidate_positioning_title or ""
         ).strip(),
         "vndly_summary": vndly_summary,
+        "internal_qualification_review": internal_review,
         "final_recommended_vndly_skills": ranked_skills,
         **grouped_skills,
     }
@@ -15000,6 +15460,51 @@ DATED SPOTLIGHT CALL TRANSCRIPT:
     return data
 
 
+def fred_v81_resume_priority_plan(req, candidate_source):
+    """Bounded, candidate-supported formal/manager coverage targets for resume QA.
+    Exact structured skill tags remain independently handled by the VNDLY pipeline.
+    """
+    req = fred_coerce_structured_req(req)
+    priorities = []
+    for item in fred_load_vndly_skill_catalog():
+        name = item.get("skill_name", "")
+        if item.get("catalog_tier") != "canonical_preferred":
+            continue
+        category = fred_skill_priority_category(name, req)
+        if category not in {"required_job_intelligence", "manager_priority"}:
+            continue
+        if not fred_skill_work_history_evidence(name, candidate_source):
+            continue
+        quote = fred_find_skill_evidence_excerpt(name, candidate_source)
+        if not quote:
+            continue
+        priorities.append({"skill_name": name, "source_category": category,
+                           "evidence": quote, "work_history_evidence_strength": fred_skill_work_history_evidence(name, candidate_source)})
+    priorities.sort(key=lambda x: fred_required_skill_sort_key(x, req))
+    result = []; seen = set()
+    for item in priorities:
+        family = fred_vndly_skill_family(item["skill_name"]) or fred_normalize_skill_name(item["skill_name"])
+        if family in seen:
+            continue
+        result.append(item); seen.add(family)
+        if len(result) >= 6:
+            break
+    return result
+
+
+def fred_v81_resume_coverage_issues(data, plan):
+    sentences = data.get("SUMMARY_SENTENCES", []) if isinstance(data, dict) else []
+    rows = data.get("SKILLS", []) if isinstance(data, dict) else []
+    sentences = sentences if isinstance(sentences, list) else []
+    rows = rows if isinstance(rows, list) else []
+    text = " ".join(str(x.get("text", "")) for x in sentences if isinstance(x, dict))
+    for row in rows:
+        if isinstance(row, dict):
+            text += " " + str(row.get("skill_area", "")) + " " + " ".join(str(d.get("item", "")) for d in fred_normalize_audited_detail_records(row.get("details", []))[:6])
+    return ["Candidate-supported priority omitted from Summary/Skills: " + x["skill_name"] for x in plan
+            if not fred_skill_matches_text(x["skill_name"], text) and not fred_v81_specific_evidence(x["skill_name"], text)]
+
+
 def fred_grounding_audit_prompt(
     resume_text,
     structured_req,
@@ -15022,6 +15527,7 @@ def fred_grounding_audit_prompt(
             + "\nFix every listed problem.\n"
         )
 
+    priority_plan = fred_v81_resume_priority_plan(structured_req, fred_candidate_evidence_text(resume_text, candidate_clarifications))
     return f"""
 Return valid JSON ONLY.
 
@@ -15118,7 +15624,15 @@ SUMMARY:
   transferability grammar to preserve the evidence/target-role boundary.
 - Use the deterministic total-career value exactly if a total-years statement is
   used; never attach that total to individual skills unless the resume proves it.
-- Sentence 1: identity + strongest supported role anchors.
+- Sentence 1: natural source-supported seniority/title + strongest supported role anchors;
+  prefer meaningful relevant tenure (or deterministic overall career tenure clearly
+  labeled) when it strengthens the case. Do not erase a supported senior identity.
+- Audit for all core candidate-supported priorities across summary and skills.
+  Never trade a core competency for an impressive but less relevant metric.
+- Official candidate vetting answers are included in the clarification evidence.
+  Use factual performed experience, including experience absent from the resume;
+  never infer dates, employers or tenure from undated answers. Distinguish hypothetical
+  approaches and explicit negative answers from performed experience.
 - Sentence 2: strongest concrete recent/repeated proof.
 - Sentence 3: supporting execution/depth/impact.
 - Sentence 4: add distinct, concrete candidate evidence not already conveyed in
@@ -15136,7 +15650,11 @@ SUMMARY:
 SKILLS TABLE:
 - Return up to 4 rows; use 4 when four distinct defensible role-relevant rows
   exist. Never force an unsupported fourth row.
-- Treat the four rows as scarce real estate.
+- Treat the four rows as scarce real estate. Use distinct complementary screening
+  dimensions; include relevant named technologies/methodologies explicitly when
+  supported, not only generic descriptions. Do not omit a core requirement or
+  supporting tool in order to repeat a competency already covered. Retain the six
+  details per row limit and prioritize the strongest evidence.
 - Spotlight/MSP current selection guidance controls emphasis first, then formal
   Must Haves, then explicit Preferred/Nice-to-Haves.
 - Each row must be a distinct screening dimension. Compare the rows together:
@@ -15198,6 +15716,13 @@ INTERNAL NOTES:
 
 CANDIDATE-CONFIRMED CLARIFICATIONS / FOLLOW-UP ANSWERS:
 {candidate_clarifications or "NONE PROVIDED"}
+
+CANDIDATE-SUPPORTED PRIORITY COVERAGE TARGETS (not tenure claims):
+{json.dumps(priority_plan, ensure_ascii=False, indent=2)}
+Cover the strongest distinct supported priorities across the four sentences and four skills rows;
+use precise named technologies where useful. Preserve valid coverage during repair; do not swap
+one missing priority for another. Avoid redundant synonym stuffing. If a target is inappropriate
+or unsupported in context, omit it rather than fabricating a claim.
 
 DRAFT FROM RECRUITER-WRITING PASS:
 {json.dumps(draft_data if isinstance(draft_data, dict) else {}, indent=2, ensure_ascii=False)}
@@ -15340,7 +15865,7 @@ def fred_validate_grounded_tailoring(
     """Deterministically audit Freddie Summary/Skills evidence after AI fact-check."""
     errors = []
     candidate_evidence_source = fred_candidate_evidence_text(
-        resume_text, candidate_clarifications
+        resume_text, fred_positive_secondary_evidence(candidate_clarifications)
     )
     structured_req = fred_coerce_structured_req(structured_req)
     role_text = "\n".join(
@@ -15570,6 +16095,10 @@ def fred_validate_grounded_tailoring(
                     + ", ".join(detail_negated)
                 )
 
+    plan = fred_v81_resume_priority_plan(structured_req, candidate_evidence_source)
+    coverage_issues = fred_v81_resume_coverage_issues(data, plan)
+    fred_record_qa("resume_priority_coverage", {"plan": plan, "missing": coverage_issues})
+    errors.extend(coverage_issues)
     return errors
 
 
@@ -16345,6 +16874,67 @@ def fred_ensure_secondary_jd_skill_coverage(
                 data[key] = ", ".join(details[:6])
 
     return data
+
+
+def fred_reorder_verified_bullets(experience, presentation, blocks, req, context):
+    """Freddie opt-in stable reorder of exact, contiguous source list runs only.
+    Leave grouped assignments, ambiguous source matches and structural labels alone.
+    """
+    result = copy.deepcopy(experience)
+    audit = []
+    req = fred_coerce_structured_req(req)
+    priorities = [str(x) for k in ("current_manager_priorities", "explicit_must_have_requirements", "required_requirements") for x in req.get(k, [])]
+    # Specific role terms, not generic resume length/word count.
+    role_text = " ".join(priorities) + " " + str((context or {}).get("desc", ""))
+    terms = set(fred_signal_tokens(role_text))
+    primary = set(fred_signal_tokens(" ".join(priorities)))
+    anchors = _resilient_role_anchors(result, blocks)
+    for i, role in enumerate(result):
+        bullets = list(role.get("Bullets", []) or [])
+        kinds = presentation[i] if i < len(presentation) else []
+        anchor = anchors[i]
+        if role.get("_FreddieGroupedAssignment") or anchor is None or len(kinds) != len(bullets):
+            continue
+        end = _next_distinct_anchor(i, anchors, len(blocks))
+        cursor = anchor + 1
+        matched = []
+        for bullet in bullets:
+            # Exact text after existing marker cleanup, no fuzzy matches.
+            candidates = [j for j in range(cursor, end) if _strip_list_marker_only(blocks[j].get("text", "")) == bullet]
+            if len(candidates) != 1:
+                matched = []; break
+            cursor = candidates[0] + 1; matched.append(candidates[0])
+        if len(matched) != len(bullets):
+            continue
+        def safe(j):
+            return kinds[j] == "bullet" and blocks[matched[j]].get("is_list") and not _looks_like_freddie_project_subsection_label(bullets[j]) and not re.match(r"(?i)^\s*(?:technical stack|tech stack|environment|technologies|project|client)\s*:", bullets[j])
+        order = list(range(len(bullets)))
+        j = 0
+        while j < len(bullets):
+            if not safe(j): j += 1; continue
+            stop = j + 1
+            while stop < len(bullets) and safe(stop) and matched[stop] == matched[stop-1] + 1:
+                stop += 1
+            def score(k):
+                tokens = set(fred_signal_tokens(bullets[k]))
+                return 2*len(tokens & primary) + len(tokens & terms)
+            order[j:stop] = sorted(order[j:stop], key=lambda k: -score(k))
+            j = stop
+        if sorted(order) == list(range(len(bullets))) and order != list(range(len(bullets))):
+            role["Bullets"] = [bullets[k] for k in order]
+            audit.append({"role": i+1, "company": role.get("Company"), "original": list(range(1,len(bullets)+1)), "selected": [k+1 for k in order]})
+    return result, audit
+
+
+def fred_verify_rendered_bullet_sequence(path, experience):
+    """Verify every historical responsibility in order, including multiplicity.
+    The check is read-only and used solely for optional bullet reordering.
+    """
+    actual = [p.text.strip() for p in docx.Document(path).paragraphs if p.text.strip()]
+    expected = [str(b).strip() for role in experience for b in role.get("Bullets", []) if str(b).strip()]
+    expected_set = set(expected)
+    observed = [x for x in actual if x in expected_set]
+    return observed == expected
 
 
 def fred_remove_table(table):
@@ -17458,6 +18048,11 @@ def freddie_mac_app():
     # FILE UPLOAD
     # ================================================================
 
+    Reorder_Freddie_Bullets = st.checkbox(
+        "Prioritize role-relevant work-history bullets (Freddie Mac only)",
+        value=False, key="fred_reorder_verified_bullets",
+        help="Optional: rank only unambiguously matched contiguous source list items; never rewrite any paragraph or move it across a subsection or role."
+    )
     st.header("📂 File Uploads")
 
     resume_file = st.file_uploader(
@@ -17898,6 +18493,13 @@ ORIGINAL RESUME:
                     ]
                 )
 
+                # All downstream candidate-grounding stages receive answer-only evidence.
+                # Do not change the original answer text or treat the question as proof.
+                freddie_grounding_clarifications = "\n\n".join(part for part in (
+                    Candidate_Clarifications, fred_candidate_answer_evidence(vetting_pairs)
+                ) if part.strip())
+                fred_record_qa("candidate_evidence_sources", {"vetting_answers": len(vetting_pairs),
+                    "candidate_clarifications_present": bool(Candidate_Clarifications)})
                 if not vetting_for_ai:
                     vetting_for_ai = (
                         "No candidate-supplied Supplier Vetting responses "
@@ -17949,9 +18551,12 @@ The total professional experience value above was calculated deterministically
 from the candidate's dated work history.
 
 CRITICAL:
-- PYTHON-CALCULATED TOTAL PROFESSIONAL EXPERIENCE is available for accuracy,
-  but it is NOT mandatory to lead with or even state total years in the Summary.
-- Use the total-years figure only when it materially strengthens the shortlist case.
+- Prefer a source-supported seniority/market identity and meaningful relevant
+  experience duration in Sentence 1. Use the deterministic total-career figure
+  when the broader career strengthens the case, explicitly as professional
+  experience, not years in each named skill. If the source states a narrower
+  relevant duration, prefer that accurate duration. Omit only when misleading
+  or unhelpful.
 - The structured VNDLY experience range is informational requisition metadata.
   Do NOT use it to cap, truncate, or alter the candidate's truthful total-career
   experience figure.
@@ -18230,8 +18835,8 @@ Sentence 1 - IDENTITY + STRONGEST DIFFERENTIATOR
 - Do not relabel a Data Engineer as a Data Scientist solely because Freddie's
   requisition uses that title. Target-role terminology may be used only when
   the candidate's actual work clearly supports that functional identity.
-- You MAY use PYTHON-CALCULATED TOTAL PROFESSIONAL EXPERIENCE when it
-  strengthens the shortlist case, but do not force it into Sentence 1.
+- Prefer the deterministic total professional experience in Sentence 1 when relevant;
+  distinguish narrower role-specific duration supported explicitly by the candidate.
 - If you do state total career experience, use the exact deterministic value and
   never independently calculate or alter it.
 - CRITICAL GRAMMAR RULE: The total-career experience figure must NOT be written
@@ -18834,6 +19439,7 @@ They are SECONDARY supporting evidence.
 
 Allowed:
 - Clarify technical depth.
+- Add factual performed experience and tool usage not listed in the resume, with no invented employer or tenure.
 - Clarify how something already reflected in the work history was used.
 - Clarify scope, approach, or operational context.
 
@@ -18843,7 +19449,7 @@ Not allowed:
 - Convert a theoretical answer into performed experience.
 - Override contradictory resume evidence.
 
-OFFICIAL CANDIDATE-SUPPLIED VETTING Q&A:
+OFFICIAL CANDIDATE-SUPPLIED VETTING Q&A (only factual performed experience in the answers is candidate evidence; the questions are role prompts, never candidate evidence):
 {vetting_for_ai}
 
 CANDIDATE-CONFIRMED CLARIFICATIONS / FOLLOW-UP ANSWERS:
@@ -18958,7 +19564,7 @@ FULL ORIGINAL RESUME
                         draft_data=draft_summary_data,
                         calculated_total_experience=calculated_total_experience,
                         current_date=current_date,
-                        candidate_clarifications=Candidate_Clarifications,
+                        candidate_clarifications=freddie_grounding_clarifications,
                     ),
                 )
 
@@ -18969,10 +19575,12 @@ FULL ORIGINAL RESUME
                     MSP_Notes,
                     Call_Transcript,
                     audited_summary_data,
-                    candidate_clarifications=Candidate_Clarifications,
+                    candidate_clarifications=freddie_grounding_clarifications,
                 )
 
                 if freddie_grounding_errors:
+                    pre_repair_data = copy.deepcopy(audited_summary_data)
+                    pre_repair_errors = list(freddie_grounding_errors)
                     audited_summary_data = fred_generate_json(
                         API_KEY,
                         fred_grounding_audit_prompt(
@@ -18986,7 +19594,7 @@ FULL ORIGINAL RESUME
                             calculated_total_experience=calculated_total_experience,
                             current_date=current_date,
                             validator_errors=freddie_grounding_errors,
-                            candidate_clarifications=Candidate_Clarifications,
+                            candidate_clarifications=freddie_grounding_clarifications,
                         ),
                     )
 
@@ -18997,9 +19605,17 @@ FULL ORIGINAL RESUME
                         MSP_Notes,
                         Call_Transcript,
                         audited_summary_data,
-                        candidate_clarifications=Candidate_Clarifications,
+                        candidate_clarifications=freddie_grounding_clarifications,
                     )
 
+                if 'pre_repair_data' in locals():
+                    old_missing = {x for x in pre_repair_errors if x.startswith("Candidate-supported priority omitted")}
+                    new_missing = {x for x in freddie_grounding_errors if x.startswith("Candidate-supported priority omitted")}
+                    old_hard = sum(fred_grounding_error_is_hard(x) for x in pre_repair_errors)
+                    new_hard = sum(fred_grounding_error_is_hard(x) for x in freddie_grounding_errors)
+                    if new_missing - old_missing and new_hard >= old_hard:
+                        fred_record_qa("resume_coverage_repair_rejected", {"lost": sorted(new_missing-old_missing), "gained": sorted(old_missing-new_missing)})
+                        audited_summary_data, freddie_grounding_errors = pre_repair_data, pre_repair_errors
                 if freddie_grounding_errors:
                     hard_grounding_errors = [
                         error for error in freddie_grounding_errors
@@ -19020,7 +19636,7 @@ FULL ORIGINAL RESUME
                                 calculated_total_experience=calculated_total_experience,
                                 current_date=current_date,
                                 validator_errors=hard_grounding_errors,
-                                candidate_clarifications=Candidate_Clarifications,
+                                candidate_clarifications=freddie_grounding_clarifications,
                             ),
                         )
                         final_errors = fred_validate_grounded_tailoring(
@@ -19030,8 +19646,9 @@ FULL ORIGINAL RESUME
                             MSP_Notes,
                             Call_Transcript,
                             audited_summary_data,
-                            candidate_clarifications=Candidate_Clarifications,
+                            candidate_clarifications=freddie_grounding_clarifications,
                         )
+                        freddie_grounding_errors = final_errors
                         remaining_hard = [
                             error for error in final_errors
                             if fred_grounding_error_is_hard(error)
@@ -19054,6 +19671,15 @@ FULL ORIGINAL RESUME
                             + " | ".join(freddie_grounding_errors[:8])
                         )
 
+                final_priority_plan = fred_v81_resume_priority_plan(req_analysis,
+                    fred_candidate_evidence_text(raw_text, freddie_grounding_clarifications))
+                final_coverage_issues = fred_v81_resume_coverage_issues(audited_summary_data, final_priority_plan)
+                fred_record_qa("resume_priority_coverage", {"plan": final_priority_plan, "missing": final_coverage_issues})
+                if final_coverage_issues:
+                    fred_review_warning("Review Freddie Summary/Skills priority coverage.", final_coverage_issues)
+                fred_record_qa("resume_tailoring", {"initial": draft_summary_data,
+                    "audited": audited_summary_data, "remaining_issues": freddie_grounding_errors,
+                    "calculated_total_experience": calculated_total_experience})
                 summary_data = fred_finalize_grounded_tailoring(
                     audited_summary_data
                 )
@@ -19107,8 +19733,8 @@ FULL ORIGINAL RESUME
                         "candidate Summary."
                     )
 
-                # Work-history bullets remain in exact source order in v23.
-                # Tailoring is confined to Summary/Skills/VNDLY fields.
+                # Source history remains immutable. Optional verified order-only
+                # presentation ranking happens later, after source verification.
 
                 # ====================================================
                 # FREDDIE SKILLS TABLE
@@ -19138,7 +19764,7 @@ FULL ORIGINAL RESUME
 
                 summary_data = fred_ensure_secondary_jd_skill_coverage(
                     summary_data,
-                    raw_text,
+                    fred_candidate_evidence_text(raw_text, freddie_grounding_clarifications),
                     req_analysis,
                     Job_Description,
                 )
@@ -19183,10 +19809,11 @@ FULL ORIGINAL RESUME
                                 "rehire_eligibility_check_completed": Eligibility,
                                 "interview_availability": Interview,
                             },
-                            candidate_clarifications=Candidate_Clarifications,
+                            candidate_clarifications=freddie_grounding_clarifications,
                         )
                 except Exception as package_error:
                     vndly_package_error = str(package_error)
+                    fred_review_warning("Freddie VNDLY package generation failed.", vndly_package_error)
 
                 # ====================================================
                 # BUILD WORD MAPPING
@@ -19286,7 +19913,16 @@ FULL ORIGINAL RESUME
                         mapping[f"School{i}"] = ""
                         mapping[f"Degree{i}"] = ""
 
-                # Work History
+                # Work History: optional order-only operation AFTER source fidelity.
+                bullet_order_audit = []
+                original_order_experience = experience
+                if Reorder_Freddie_Bullets:
+                    experience, bullet_order_audit = fred_reorder_verified_bullets(
+                        experience, freddie_presentation, _source_blocks_for_text(raw_text),
+                        req_analysis, selected_vndly_context)
+                    fred_record_qa("bullet_order", bullet_order_audit)
+                else:
+                    fred_record_qa("bullet_order", "original order retained (opt-in disabled)")
                 for i in range(1, max(7, len(experience)) + 1):
                     if i <= len(experience):
                         role = experience[i - 1]
@@ -19340,6 +19976,8 @@ FULL ORIGINAL RESUME
                     f"Submission_FreddieMac_{safe_name}.docx"
                 )
 
+                fred_record_qa("final_resume_tailoring", {k: v for k,v in mapping.items()
+                    if k == "SUMMARY" or k.startswith("SKILL")})
                 process_freddie_word_doc(
                     TEMPLATE_FILENAME,
                     mapping,
@@ -19347,6 +19985,18 @@ FULL ORIGINAL RESUME
                     out_file,
                     presentation=freddie_presentation,
                 )
+                if bullet_order_audit:
+                    if not fred_verify_rendered_bullet_sequence(out_file, experience):
+                        # If rendering cannot prove the exact permutation, undo only
+                        # the optional ranking and render from the original source order.
+                        for i, role in enumerate(original_order_experience, 1):
+                            mapping[f"Bullets{i}"] = clean_bullets(role.get("Bullets", []))
+                        process_freddie_word_doc(TEMPLATE_FILENAME, mapping, vetting_pairs,
+                                                 out_file, presentation=freddie_presentation)
+                        fred_record_qa("bullet_order_rendered_audit", "reverted to original order after audit mismatch")
+                        fred_review_warning("Optional Freddie bullet ordering reverted to source order after rendered verification mismatch.")
+                    else:
+                        fred_record_qa("bullet_order_rendered_audit", "verified exact rendered responsibility sequence")
 
                 # ====================================================
                 # VNDLY SUBMISSION PACKAGE - READY TO COPY
@@ -19368,7 +20018,12 @@ FULL ORIGINAL RESUME
                         language=None,
                     )
                 else:
-                    st.caption("No VNDLY comments were generated.")
+                    st.warning("VNDLY Comments unavailable or withheld for manual review. Do not submit without reviewing.")
+                if vndly_package.get("internal_qualification_review"):
+                    with st.expander("Internal qualification review (not for VNDLY Comments)"):
+                        for concern in vndly_package["internal_qualification_review"]:
+                            if str(concern).strip():
+                                st.write(concern)
 
                 ranked_vndly_skills = vndly_package.get(
                     "final_recommended_vndly_skills",
@@ -19388,6 +20043,7 @@ FULL ORIGINAL RESUME
                     "required_job_intelligence": "Required",
                     "manager_priority": "Manager Priority",
                     "preferred_job_intelligence": "Preferred",
+                    "jd_supported_coverage": "JD Coverage",
                     "additional_high_value": "Additional",
                 }
 
@@ -19486,9 +20142,12 @@ FULL ORIGINAL RESUME
                         type="primary",
                     )
 
-                st.success(
-                    "✅ Freddie Mac submission is ready."
-                )
+                if vndly_package_error or not vndly_package.get("vndly_summary"):
+                    st.warning("Resume generated. VNDLY Comments require manual review before submission.")
+                elif vndly_package.get("internal_qualification_review"):
+                    st.warning("Resume and VNDLY Comments generated. Review internal qualification flags before submitting.")
+                else:
+                    st.success("✅ Freddie Mac submission is ready for recruiter review.")
 
             except Exception as e:
                 notify_formatter_diagnostic(
