@@ -1,3 +1,4 @@
+# v84 Freddie source completeness, skill evidence consistency, priority-preserving audit and comments QA.
 # v83 Freddie comments grounding and partial-package email reliability.
 # v82 Freddie output reliability: name, education, detail boundaries, clarification context and MSP comments.
 # v81 FREDDIE STRENGTHS-FIRST COMMENTS + VETTING EVIDENCE + VNDLY COVERAGE + QA
@@ -2857,19 +2858,63 @@ def _freddie_company_location_line(text, role):
     return bool(re.fullmatch(rf"[a-z][a-z .'-]{{1,55}}?\s*,?\s+(?:{_FRED_STATES})(?:\s+\d{{5}}(?:-\d{{4}})?)?", tail, re.I))
 
 
+def _freddie_pdf_continuation_blocks(blocks):
+    """Join only strongly signaled Adobe PDF visual wraps, preserving exact words.
+    Never cross list markers, title/date/header boundaries or table cells.
+    Ambiguous lines remain separate for review, not silently rewritten.
+    """
+    result = []
+    tail = re.compile(r"(?:[,/]|\b(?:the|a|an|and|or|of|for|to|with|from|by|into|using|including|through|across|in|on|at|per|between|which|that))$", re.I)
+    action = re.compile(r"^(?:worked|developed|designed|implemented|performed|used|created|managed|led|built|supported|participated|involved|reviewed|analyzed|tested|maintained|configured|executed|responsible|provided|conducted|wrote|collaborated|assisted|coordinated|integrated|established|prepared|ensured|deployed|documented)\b", re.I)
+    for original in blocks:
+        b = dict(original)
+        t = str(b.get('text', '')).strip()
+        if not t:
+            continue
+        if result:
+            prev = result[-1]
+            prior = str(prev.get('text', '')).strip()
+            # Allow a true list paragraph or clearly action-led prose, including a
+            # prior recovered continuation. Do not join a standalone role heading.
+            same_container = b.get('kind') == prev.get('kind') == 'BODY_P'
+            unfinished = prior and not re.search(r"[.!?;:]$", prior)
+            explicit_marker = bool(re.match(r"^(?:[•·▪◦●○■□►▸*\uf0b7]|[-–—])\s*|^\d{1,3}[.)]\s+", t))
+            header = (_looks_like_section_heading(t) or _looks_like_pagination_artifact(t)
+                      or _looks_like_role_metadata_label(t) or re.search(_FRED_DATE_RANGE, t, re.I))
+            # A short terminal fragment (testing., XML files., Business Analyst.)
+            # may be title-cased. Require a dangling grammatical tail in that case.
+            short_terminal = len(t.split()) <= 8 and bool(re.search(r"[.!?]$", t))
+            lower_start = bool(re.match(r"[a-z]", t))
+            likely_wrap = ((tail.search(prior) and (lower_start or short_terminal))
+                           or (lower_start and short_terminal and len(prior) >= 45))
+            if (same_container and unfinished and not b.get('is_list') and not explicit_marker
+                    and not header and not action.search(t) and likely_wrap
+                    and (prev.get('is_list') or action.search(_strip_list_marker_only(prior)))):
+                prev['text'] = prior + ' ' + t
+                prev['_freddie_pdf_joined'] = int(prev.get('_freddie_pdf_joined', 0)) + 1
+                continue
+        result.append(b)
+    return result
+
+
 def _freddie_prepare_source(raw_text):
     """Build a Freddie-only source view, retaining original upload and registry.
 
-    Only conclusively identified employer address metadata is removed. Both the
-    extractor and fidelity verifier see the same filtered view, preventing
-    address lines from reappearing during strict or fallback reconstruction.
+    Remove only conclusively identified employer address metadata and recover
+    strongly evidenced Adobe PDF visual wraps. Both extractor and fidelity
+    verifier use the same view; original source wording remains unchanged.
     """
     entry = _SOURCE_FIDELITY_REGISTRY.get(_source_key(raw_text), {})
     blocks = entry.get('blocks', [])
+    if entry.get('source_format') == 'pdf_via_adobe_docx':
+        blocks = _freddie_pdf_continuation_blocks(blocks)
     removed = _freddie_address_indices(blocks)
-    if not removed:
-        return raw_text
     kept = [dict(block) for i, block in enumerate(blocks) if i not in removed]
+    joined = sum(b.get('_freddie_pdf_joined', 0) for b in kept)
+    if joined:
+        fred_record_qa('pdf_source_continuations_joined', joined)
+    if not removed and not joined:
+        return raw_text
     for i, block in enumerate(kept):
         block['index'] = i
     filtered = '\n'.join(block['text'] for block in kept if block.get('text'))
@@ -3006,6 +3051,25 @@ def _freddie_remove_undated_title_echoes(experience):
                 _normalize_source_match(x) == title for x in items):
             role['Bullets'] = []
             removed.append(i + 1)
+    return removed
+
+
+def _freddie_remove_dated_title_echoes(experience):
+    """Remove an exact redundant leading rendered title, not subsequent subroles."""
+    removed = []
+    for i, role in enumerate(experience or []):
+        if not isinstance(role, dict) or not str(role.get('Dates', '') or '').strip():
+            continue
+        title = _normalize_source_match(role.get('Title', ''))
+        items = role.get('Bullets', [])
+        if not title or not isinstance(items, list):
+            continue
+        n = 0
+        while n < len(items) and _normalize_source_match(_strip_list_marker_only(items[n])) == title:
+            n += 1
+        if n:
+            role['Bullets'] = items[n:]
+            removed.append({'role': i+1, 'count': n})
     return removed
 
 
@@ -4164,7 +4228,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v83"
+_FORMATTER_BUILD_VERSION = "v84"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -5117,7 +5181,7 @@ def _resilient_source_items_for_role(experience, role_index, blocks, anchors, cl
         # source-owned project labels and meaningful narrative paragraphs in
         # their original order so Submission Mode does not flatten away context.
         # The emitted wording remains exact source text.
-        for _, block in interval:
+        for pos, (source_idx, block) in enumerate(interval):
             text = _strip_list_marker_only(block.get("text", ""))
             if not text or re.fullmatch(r"\d+", text):
                 continue
@@ -5131,6 +5195,13 @@ def _resilient_source_items_for_role(experience, role_index, blocks, anchors, cl
                 or len(text) >= 25
             ):
                 source_items.append(text)
+            elif (pos > 0 and interval[pos-1][0] + 1 == source_idx
+                  and source_items and not re.search(r"[.!?;:]$", source_items[-1])
+                  and re.search(r"[.!?]$", text) and len(text.split()) <= 8):
+                # Do not discard an unresolved short terminal fragment. Preserve
+                # the source text separately rather than guessing its grouping.
+                source_items.append(text)
+                fred_review_warning("Review Freddie source continuation grouping.", text)
 
     elif list_items:
         first_list_idx = list_items[0][0]
@@ -10127,6 +10198,9 @@ def fred_load_vndly_skill_catalog(path=FREDDIE_VNDLY_SKILLS_FILENAME):
     for label in ['Budgeting', 'Business Case Development', 'Business Process Reengineering', 'Confluence', 'Cross-Functional Leadership', 'Executive Communications', 'Financial Modeling', 'Financial Planning', 'Governance', 'PMO', 'Portfolio Management', 'Process Development', 'Roadmap Development', 'Strategic Planning', 'Prompt Engineering', 'LLMOps', 'AI Agents', 'Applied AI', 'Anomaly Detection', 'Root Cause Analysis (RCA)', 'FastAPI', 'Hugging Face', 'Pandas', 'NumPy', 'Artificial Intelligence', 'Predictive Analytics', 'Fraud detection', 'Conflict Management', 'Conflict Resolution', 'Defect Management', 'Functional Testing', 'Requirements Traceability Matrix (RTM)', 'Test Case Development', 'Test Execution', 'Test Planning', 'Test Strategy', 'Anti-Money Laundering (AML)', 'Auditing', 'Bank Reconciliation', 'Compliance', 'Data Entry', 'Know Your Customer (KYC)', 'OFAC', 'Wire Transfers']:
         add_record({"id": None, "skill_name": label, "catalog_tier": "canonical_preferred"})
 
+    for label in ("API Testing", "HP ALM"):
+        add_record({"id": None, "skill_name": label, "catalog_tier": "canonical_preferred"})
+
     return sorted(
         merged.values(),
         key=lambda item: str(item.get("skill_name", "")).casefold(),
@@ -11062,7 +11136,7 @@ def fred_role_only_signal_tokens(output_text, role_text, resume_text, evidence_t
         "require", "preferred", "priority", "business", "technical",
         "professional", "experience", "work", "support", "project",
         "supplier", "hiring", "emphasized", "highlighted", "discussed", "noted",
-        "result", "include", "includ",
+        "result", "include", "includ", "demonstrat", "schedule",
     }
 
     hits = []
@@ -11774,8 +11848,76 @@ _FRED_V81_CONTEXT_PATTERNS = {'data quality': '\\b(?:verif\\w*|validat\\w*|check
  'data entry': '\\b(?:enter\\w*|input\\w*|keyed)\\b.{0,80}\\b(?:fields?|data|records?)\\b'}
 
 
+_FRED_V84_EXACT_ALIASES = {
+    'structured query language (sql)': ['sql', 'structured query language'],
+    'cucumber (software)': ['cucumber'],
+    'restful apis': ['restful api', 'restful apis', 'rest api', 'rest apis', 'rest web services', 'rest web service'],
+    'api testing': ['api testing', 'testing apis', 'rest web services api testing', 'api validation'],
+    'hp alm': ['hp alm', 'hp quality center', 'hpe alm', 'hewlett packard alm', 'hewlett packard quality center'],
+    'agile methodology': ['agile methodology', 'agile methodologies', 'agile environments', 'agile delivery', 'scrum'],
+    'requirements analysis': ['requirements analysis', 'analyzed business requirements', 'analysed business requirements', 'requirements elicitation', 'reviewed requirements', 'analyzing requirements'],
+    'business requirements analysis': ['business requirements analysis', 'analyzed business requirements', 'analysed business requirements', 'analyzing business requirements', 'business and technical requirements'],
+    'business requirements elicitation': ['requirements elicitation', 'requirements gathering', 'eliciting requirements', 'gathering requirements', 'collecting requirements'],
+    'financial services industry': ['financial services', 'fannie mae', 'freddie mac', 'federal home loan mortgage corporation', 'banking'],
+    'jenkins/ci/cd': ['jenkins'],
+    'defect management': ['defect lifecycle', 'defect status', 'defect logging', 'defect tracking', 'defect triage', 'defect management'],
+    'llm/generative ai tools': ['chatgpt', 'claude code', 'claude', 'generative ai', 'genai', 'llm'],
+}
+_FRED_V84_ROLE_ALIASES = {
+    **_FRED_V84_EXACT_ALIASES,
+    'cucumber (software)': ['cucumber', 'gherkin'],
+    'data validation': ['data validation', 'validate data', 'validating data', 'data reconciliation', 'validate inputs and outputs', 'input and output validation', 'validate the output', 'validating outputs', 'data integrity', 'backend validation', 'data accuracy', 'verify expected sql and json outputs', 'validate model inputs', 'data-model inputs'],
+    'llm/generative ai tools': ['llm', 'generative ai', 'genai', 'chatgpt', 'claude', 'ai tools', 'ai-assisted testing', 'ai assisted testing', 'ai-assisted development'],
+    'agentic ai': ['agentic ai', 'agentic workflow', 'agentic workflows', 'multi-agent', 'multi agent'],
+    'spec-based development': ['spec-based development', 'spec driven', 'spec-driven', 'spec framework', 'spec frameworks', 'spec kit', 'spec kits', 'kiro specs'],
+    'genai architectural patterns and evaluation framework': ['genai architectural patterns', 'evaluation framework', 'evaluation frameworks', 'evaluation design', 'golden datasets', 'baseline collection', 'baseline inputs', 'evaluation guardrails'],
+    'advanced excel': ['advanced excel', 'complex worksheets', 'pivot tables', 'pivottables', 'vlookup', 'xlookup', 'index/match'],
+    'requirements analysis': ['requirements analysis', 'business requirements', 'requirements gathering', 'requirements elicitation', 'translate business needs', 'stakeholder requirements'],
+    'business requirements analysis': ['business requirements', 'requirements analysis', 'requirements gathering', 'requirements elicitation', 'translate business needs'],
+    'business requirements elicitation': ['requirements gathering', 'requirements elicitation', 'business requirements', 'gather requirements', 'understand stakeholder processes', 'stakeholder requirements'],
+    'stakeholder management': ['stakeholder management', 'stakeholder alignment', 'stakeholder coordination', 'business stakeholders', 'stakeholder engagement', 'working with stakeholders'],
+    'financial services industry': ['financial services', 'financial industry', 'banking', 'mortgage industry', 'financial domain'],
+}
+
+
+def fred_v84_context_evidence(skill_name, text):
+    """Exact aliases and narrow performed-activity evidence, never role text."""
+    key = fred_normalize_skill_name(skill_name)
+    text = str(text or '')
+    if key == 'advanced excel':
+        for window in fred_v84_evidence_windows(text):
+            if re.search(r'(?i)\b(?:never|no experience|not familiar|not used|not worked|not proficient|would learn|learning only)\b', window):
+                continue
+            if fred_text_contains_any(window, ['advanced excel', 'excel (advanced)']):
+                return True
+            if fred_text_contains_term(window, 'excel') and fred_text_contains_any(window, ['pivottables','pivot tables','vlookup','xlookup','index/match','power query','vba','macros']):
+                return True
+            # Explicit performed usage of a named spreadsheet function is proof
+            # even when the immediately preceding sentence supplies Excel context.
+            if re.search(r"\b(?:used|using|worked with|utilized|applied|created)\b[^.\n]{0,180}\b(?:vlookup|xlookup|pivottables|pivot tables|index/match)\b", window, re.I):
+                return True
+        return False
+    if key == 'compliance':
+        return bool(re.search(r"\b(?:regulatory|legal|financial|operational|policy|internal controls?|aml|bsa|ofac|security)\s+compliance\b|\bcompliance (?:audits?|controls?|requirements|policies|regulations)\b|(?im:^compliance[.]?$)", text, re.I))
+    if key == 'business analysis':
+        return bool(re.search(r"\bbusiness analysis\b|(?m:^\s*(?:(?:senior|sr\.?|lead|principal|junior)\s+)?business analyst\s*$)|\b(?:analy[sz]ed|elicited|gathered|documented|translated|reviewed)\b[^.\n]{0,100}\b(?:business requirements|business needs|stakeholder requirements)\b", text, re.I))
+    return bool(fred_text_contains_any(text, _FRED_V84_EXACT_ALIASES.get(key, [])))
+
+
+def fred_v84_evidence_windows(text):
+    lines = [x.strip() for x in str(text or '').splitlines() if x.strip()]
+    for i, line in enumerate(lines):
+        yield line
+        if i+1 < len(lines):
+            yield line + '\n' + lines[i+1]
+
+
 def fred_v81_specific_evidence(skill_name, text):
     key = fred_normalize_skill_name(skill_name)
+    if key in {'advanced excel', 'compliance', 'business analysis'}:
+        return fred_v84_context_evidence(skill_name, text)
+    if fred_v84_context_evidence(skill_name, text):
+        return True
     aliases = _FRED_V81_CANDIDATE_ALIASES.get(key, [])
     pattern = _FRED_V81_CONTEXT_PATTERNS.get(key)
     if any(fred_text_contains_any(line, aliases) or (pattern and re.search(pattern, line, re.I))
@@ -11808,6 +11950,8 @@ def fred_skill_work_history_evidence(skill_name, raw_resume_text):
         return 2
     if fred_v81_specific_evidence(skill_name, primary) or fred_v81_specific_evidence(skill_name, secondary):
         return 1
+    if fred_normalize_skill_name(skill_name) in {'advanced excel', 'compliance', 'business analysis'}:
+        return 0
     primary_strength = _fred_v80_skill_work_history_evidence(skill_name, primary)
     if primary_strength:
         return primary_strength
@@ -12054,7 +12198,10 @@ def fred_skill_priority_category(skill_name, structured_req):
     if fred_skill_matches_text(skill_name, explicit_must_text):
         matching_clauses = [str(x) for x in structured_req.get("explicit_must_have_requirements", [])
                             if fred_skill_matches_text(skill_name, str(x))]
-        if matching_clauses and all(re.search(r"(?i)\b(?:optional|not required|not necessary|nice to have|a plus|can be taught|preferred)\b", x) for x in matching_clauses):
+        # A manager's explicit mandatory clarification can supersede a prior
+        # optional JD label. Only recognize a positive mandatory statement.
+        manager_mandatory = any(re.search(r"(?i)(?<!not )\b(?:is|are) mandatory (?:per|for)\b|\bclarified that [^.]{0,120}(?<!not )\bis mandatory\b", x) for x in matching_clauses)
+        if matching_clauses and not manager_mandatory and all(re.search(r"(?i)\b(?:optional|not required|not necessary|nice to have|a plus|can be taught|preferred)\b", x) for x in matching_clauses):
             return "preferred_job_intelligence"
         return "required_job_intelligence"
 
@@ -12289,6 +12436,7 @@ def fred_vndly_skill_family(skill_name):
             "github",
             "gitlab",
         },
+        "jenkins_label": {"jenkins", "jenkins (software)", "jenkins/ci/cd"},
         "docker_label": {
             "docker",
             "docker (software)",
@@ -12569,7 +12717,7 @@ def fred_skill_aliases_for_requirement(skill_name):
     if key == "finance":
         # "financial data" alone is not an explicit finance-domain requirement.
         return ["finance", "financial services", "finance background", "financial operations"]
-    return fred_workday_vndly_aliases(skill_name) or _FRED_V81_ROLE_ALIASES.get(key) or aliases.get(key, [key])
+    return fred_workday_vndly_aliases(skill_name) or _FRED_V84_ROLE_ALIASES.get(key) or _FRED_V81_ROLE_ALIASES.get(key) or aliases.get(key, [key])
 
 
 def fred_skill_matches_text(skill_name, text_value):
@@ -12773,6 +12921,8 @@ def fred_vndly_redundancy_preference(skill_name):
     key = fred_normalize_skill_name(skill_name)
 
     preferences = {
+        "jenkins/ci/cd": 0, "jenkins (software)": 1, "jenkins": 2,
+        "restful apis": 0, "rest": 2,
         # "Financial Services" is more useful/specific than generic "Finance"
         # when only one of those redundant domain labels should consume a slot.
         "enterprise program management": 0,
@@ -12822,6 +12972,7 @@ def fred_required_skill_sort_key(item, structured_req, original_index=0):
         fred_vndly_redundancy_preference(
             item.get("skill_name", "")
         ),
+        fred_v84_manager_priority_rank(item.get('skill_name', ''), structured_req),
         -clause_strength,
         group_index,
         -evidence,
@@ -12895,6 +13046,7 @@ def fred_apply_vndly_redundancy_control(
             "relational_database": 1,
             "source_control": 1,
             "docker_label": 1,
+            "jenkins_label": 1,
             "test_automation": 1,
             "finance_generic": 1,
             "data_quality_validation": 2,
@@ -12948,6 +13100,7 @@ def fred_prune_low_value_vndly_supplements(ranked_skills, structured_req):
         if str(x.get("source_category", "")).strip().lower() in protected_categories
     }
     stronger_pairs = {
+        "rest": {"restful apis"},
         "ci/cd": {"ci/cd best practices"},
         "aws": {"aws cloud platforms"},
         "bedrock": {"aws bedrock", "aws bedrock (strongly preferred)"},
@@ -13040,6 +13193,10 @@ def fred_additional_skill_role_relevance(skill_name, structured_req, vndly_conte
         return True
 
     key = fred_normalize_skill_name(skill_name)
+    if key == 'data validation' and re.search(r"\b(?:validat\w*|check\w*|test\w*)\b[^.\n]{0,100}\b(?:inputs?|outputs?|records?|data|model artifacts?)\b", role_text, re.I):
+        return True
+    if key == 'llm/generative ai tools' and re.search(r"\bAI\b[^.\n]{0,100}\b(?:test cases?|test development|testing|automation|prompts?)\b|\b(?:test cases?|testing|automation)\b[^.\n]{0,100}\bAI\b", role_text, re.I):
+        return True
     adjacency = {
         "jira": ["agile", "scrum", "sprint", "backlog", "project management", "product management"],
         "confluence": ["agile", "scrum", "requirements", "documentation", "project management"],
@@ -13564,6 +13721,20 @@ def fred_comments_fact_evidence(facts):
         lines.append("Unrestricted US work authorization: Yes; authorized to work in the United States.")
     if str(facts.get("sponsorship_required", "")).strip().casefold() in no:
         lines.append("Sponsorship required: No; does not require sponsorship.")
+    # Canonical machine-key renderings for the citation formats actually emitted
+    # by the existing model. Location of work is not proof of onsite willingness.
+    for key in ('current_location', 'onsite_locations', 'interview_availability'):
+        if facts.get(key) and (key != 'onsite_locations' or affirmative('available_onsite')):
+            lines.append(key + ': ' + str(facts[key]))
+        if key == 'onsite_locations' and facts.get(key) and affirmative('available_onsite'):
+            lines.append('onsite location: ' + str(facts[key]))
+    for key in ('available_onsite', 'former_freddie_cw_or_employee', 'rehire_eligibility_check_completed', 'unrestricted_us_work_authorization'):
+        if affirmative(key):
+            lines.append(key + ': Yes')
+    if affirmative('available_onsite'):
+        lines.append('onsite availability: Yes')
+    if str(facts.get('sponsorship_required', '')).strip().casefold() in no:
+        lines.append('sponsorship_required: No')
     return lines
 
 
@@ -13620,7 +13791,9 @@ def fred_comments_citation_matches(evidence, candidate_text, fact_lines):
             # Ignore punctuation in field names (CW/Employee, rehire-eligibility).
             norm = lambda x: re.sub(r"[^a-z0-9]+", " ", x.casefold()).strip()
             target = norm(fragment)
-            found = next((line for line in fact_lines if target and target in norm(line)), None)
+            # Exact normalized fragment or exact semicolon-delimited rendering;
+            # do not match arbitrary substrings (e.g. "Yes" or partial cities).
+            found = next((line for line in fact_lines if target and any(target == norm(part) for part in [line] + line.split(';'))), None)
             if not found:
                 break
             matched.append(found)
@@ -13638,6 +13811,12 @@ def fred_comments_high_impact_check(summary, primary, candidate_text, accepted_e
     just because an authority word exists somewhere in the resume.
     """
     check = str(summary or "")
+    # Only remove clearly role-owned end-to-end terminology; not candidate claims.
+    check = re.sub(r"(\b(?:aligns? with|matches|reflects|fits|connects? with|relevant to)\s+)[A-Z][a-z]+[’']s end[- ]to[- ]end (?:development|delivery|engineering) approach\b", r"\1the described role approach", check)
+    # Advanced Excel must be proven by Excel evidence, not an unrelated advanced certification.
+    advanced_excel = bool(re.search(r"\badvanced (?:Microsoft )?Excel\b", check, re.I))
+    if advanced_excel:
+        check = re.sub(r"\badvanced (?=(?:Microsoft )?Excel\b)", "", check, flags=re.I)
     title_matches = []
     for line in str(primary or "").splitlines():
         # Restrict to actual dated role header lines, not arbitrary skills lists.
@@ -13709,6 +13888,12 @@ def fred_comments_high_impact_check(summary, primary, candidate_text, accepted_e
                 recovered.append({"qualifier": label, "matches": supports})
                 continue
         unresolved.append(label)
+    if advanced_excel:
+        excel_excerpt = next((w for w in fred_v84_evidence_windows(candidate_text) if fred_v84_context_evidence('advanced excel', w)), '')
+        if excel_excerpt:
+            recovered.append({'qualifier': 'advanced Excel', 'matches': [{'claim': 'advanced Excel', 'source_excerpt': excel_excerpt}]})
+        else:
+            unresolved.append('advanced Excel')
     return unresolved, {"exact_historical_title_excerpts": list(dict.fromkeys(title_matches)),
                         "cited_evidence_checked": accepted_excerpts, "fallback_matches": recovered,
                         "unresolved_qualifiers": unresolved}
@@ -14185,7 +14370,12 @@ The reader should be able to answer:
 - Why does that proven background transfer to this Freddie role?
 
 Use plain business language first and technical detail only where it strengthens
-the shortlist case.
+ the shortlist case. If the call identifies a number-one screening priority, make
+ that supported match unmistakable early. For a named framework or coding-agent
+ requirement, include the actual candidate-confirmed framework/agent and practical
+ use before less relevant infrastructure details. Preserve genuine local/onsite,
+ former-client and completed rehire-check facts when they strengthen the submission.
+ Do not conflate AI model usage with coding-agent implementation.
 
 LENGTH / STRUCTURE:
 - 3-5 compact sentences as ONE paragraph.
@@ -15786,6 +15976,58 @@ DATED SPOTLIGHT CALL TRANSCRIPT:
     return data
 
 
+def fred_v84_manager_priority_rank(skill_name, req):
+    clauses = list(req.get('current_manager_priorities', []) or []) + list(req.get('selection_feedback', []) or [])
+    key = fred_normalize_skill_name(skill_name)
+    aliases = fred_skill_aliases_for_requirement(skill_name)
+    # Broad umbrella names must not inherit a specific product's top ranking.
+    if key in {'aws', 'aws cloud platforms'}:
+        aliases = ['aws cloud', 'aws cloud platforms', 'amazon web services']
+    if key == 'llm/generative ai tools':
+        aliases = ['llm', 'generative ai', 'genai', 'llm tools']
+    if key in {'artificial intelligence', 'ai/ml'}:
+        aliases = ['artificial intelligence', 'ai/ml', 'machine learning']
+    if key in {'python and ml libraries (transformers, langchain, etc.)'}:
+        aliases = ['python and ml libraries', 'python and machine learning libraries']
+    matches = [(i, str(c)) for i,c in enumerate(clauses) if fred_text_contains_any(str(c), aliases)]
+    if not matches:
+        return (2, 999, 0)
+    for i, clause in matches:
+        if re.search(r"\b(?:number[- ]one|#1|top priority|highest priority|most important|primary priority|first priority|number 1)\b", clause, re.I):
+            return (0, i, 0 if fred_text_contains_term(clause, skill_name) else 1)
+    i, clause = matches[0]
+    return (1, i, 0 if fred_text_contains_term(clause, skill_name) else 1)
+
+
+def fred_v84_resume_priority_family(name):
+    key = fred_normalize_skill_name(name)
+    if key in {'python', 'python and ml libraries (transformers, langchain, etc.)', '2-4 years of experience in shell scripting, python, perl etc'}:
+        return 'python_programming'
+    if key in {'conflict management', 'conflict resolution'}:
+        return 'conflict_coordination'
+    if key in {'requirements analysis', 'business requirements analysis', 'business requirements elicitation', 'business analysis', 'business requirements'}:
+        return 'business_requirements'
+    if key in {'spec-based development', 'aws kiro'}:
+        return 'spec_based_development'
+    if key in {'amazon q', 'claude code, amazon bedrock, multi-model llm, ai agents, ai chatbots', 'claude code'}:
+        return 'coding_agents'
+    if key in {'aws', 'aws cloud platforms'}:
+        return 'aws_cloud'
+    if key in {'apache spark', 'pyspark'}:
+        return 'spark_processing'
+    if key in {'ci/cd', 'ci/cd best practices', 'jenkins/ci/cd'}:
+        return 'ci_cd'
+    if key in {'advanced excel', 'microsoft excel', 'excel'}:
+        return 'excel'
+    if key in {'sql', 'structured query language (sql)'}:
+        return 'sql'
+    if key in {'agentic ai', 'agentic ai development', 'ai agents', 'langgraph', 'agent-to-agent / a2a'}:
+        return 'agentic_workflows'
+    if key in {'genai architectural patterns and evaluation framework', 'genai architectural patterns and evaluation frameworks (deepeval)'}:
+        return 'ai_evaluation'
+    return fred_vndly_skill_family(name) or key
+
+
 def fred_v81_resume_priority_plan(req, candidate_source):
     """Bounded, candidate-supported formal/manager coverage targets for resume QA.
     Exact structured skill tags remain independently handled by the VNDLY pipeline.
@@ -15794,7 +16036,10 @@ def fred_v81_resume_priority_plan(req, candidate_source):
     priorities = []
     for item in fred_load_vndly_skill_catalog():
         name = item.get("skill_name", "")
-        if item.get("catalog_tier") != "canonical_preferred":
+        tier = item.get("catalog_tier")
+        manager_rank = fred_v84_manager_priority_rank(name, req)
+        if tier != "canonical_preferred" and not (tier == "compound_review" and manager_rank[0] < 2
+                and fred_v84_resume_priority_family(name) == 'coding_agents'):
             continue
         category = fred_skill_priority_category(name, req)
         if category not in {"required_job_intelligence", "manager_priority"}:
@@ -15806,12 +16051,27 @@ def fred_v81_resume_priority_plan(req, candidate_source):
             continue
         priorities.append({"skill_name": name, "source_category": category,
                            "evidence": quote, "work_history_evidence_strength": fred_skill_work_history_evidence(name, candidate_source)})
-    priorities.sort(key=lambda x: fred_required_skill_sort_key(x, req))
+    # Evaluation-integrated CI/CD is one screening dimension when the manager
+    # describes it as part of evaluation. Keep CI/CD separate in other roles.
+    eval_name = 'genai architectural patterns and evaluation framework'
+    has_eval_target = any(fred_normalize_skill_name(x['skill_name']) == eval_name and
+                          fred_v84_manager_priority_rank(x['skill_name'], req)[0] < 2 for x in priorities)
+    if has_eval_target:
+        priorities = [x for x in priorities if not (
+            fred_v84_resume_priority_family(x['skill_name']) == 'ci_cd' and
+            fred_v84_manager_priority_rank(x['skill_name'], req)[1] == next(
+                fred_v84_manager_priority_rank(y['skill_name'], req)[1] for y in priorities
+                if fred_normalize_skill_name(y['skill_name']) == eval_name))]
+    if any(fred_v84_resume_priority_family(x['skill_name']) == 'agentic_workflows' and
+           fred_v84_manager_priority_rank(x['skill_name'], req)[0] < 2 for x in priorities):
+        priorities = [x for x in priorities if fred_normalize_skill_name(x['skill_name']) != 'artificial intelligence']
+    if any(fred_normalize_skill_name(x['skill_name']) in {'test automation', 'automation testing'} for x in priorities):
+        priorities = [x for x in priorities if fred_normalize_skill_name(x['skill_name']) != 'automation']
+    priorities.sort(key=lambda x: (fred_v84_manager_priority_rank(x['skill_name'], req),
+                                   fred_required_skill_sort_key(x, req)))
     result = []; seen = set()
     for item in priorities:
-        family = fred_vndly_skill_family(item["skill_name"]) or fred_normalize_skill_name(item["skill_name"])
-        if fred_normalize_skill_name(item["skill_name"]) in {"conflict management", "conflict resolution"}:
-            family = "conflict_coordination"
+        family = fred_v84_resume_priority_family(item['skill_name'])
         if family in seen:
             continue
         result.append(item); seen.add(family)
@@ -15829,8 +16089,15 @@ def fred_v81_resume_coverage_issues(data, plan):
     for row in rows:
         if isinstance(row, dict):
             text += " " + str(row.get("skill_area", "")) + " " + " ".join(str(d.get("item", "")) for d in fred_normalize_audited_detail_records(row.get("details", []))[:6])
-    return ["Candidate-supported priority omitted from Summary/Skills: " + x["skill_name"] for x in plan
-            if not fred_skill_matches_text(x["skill_name"], text) and not fred_v81_specific_evidence(x["skill_name"], text)]
+    def covered(item):
+        name = item['skill_name']
+        key = fred_normalize_skill_name(name)
+        if key == 'claude code, amazon bedrock, multi-model llm, ai agents, ai chatbots':
+            return fred_text_contains_term(text, 'Claude Code')
+        if key == 'ai/ml' and fred_text_contains_any(text, ['ai-assisted testing', 'ai-assisted qa', 'chatgpt', 'claude']):
+            return True
+        return fred_skill_matches_text(name, text) or fred_v81_specific_evidence(name, text)
+    return ["Candidate-supported priority omitted from Summary/Skills: " + x['skill_name'] for x in plan if not covered(x)]
 
 
 def fred_grounding_audit_prompt(
@@ -15852,7 +16119,7 @@ def fred_grounding_audit_prompt(
         error_section = (
             "\nDETERMINISTIC VALIDATOR ERRORS FROM THE PREVIOUS PASS:\n- "
             + "\n- ".join(validator_errors)
-            + "\nFix every listed problem.\n"
+            + "\nCorrect genuine unsupported claims and missing core priorities; repair citations without changing supported prose. Ignore harmless lexical noise.\n"
         )
 
     priority_plan = fred_v81_resume_priority_plan(structured_req, fred_candidate_evidence_text(resume_text, candidate_clarifications))
@@ -15863,6 +16130,16 @@ You are the FINAL FACT-CHECKER for a Freddie Mac VNDLY resume submission.
 This is separate from the recruiter-writing pass. Preserve accurate, relevant,
 well-written draft wording by default. Change only a specific factual, coverage,
 or writing problem. Do not rewrite strong prose simply to paraphrase it.
+IMPORTANT: this is an evidence-annotation and targeted correction pass, NOT a new
+summary writing pass. Copy each supported draft sentence verbatim into the new
+schema and attach evidence. If one claim is unsupported, edit ONLY that claim.
+Keep supported overall tenure, prior-client differentiators, named manager-critical
+frameworks and coding agents, metrics and production outcomes. Never replace a
+supported concrete example with generic transferability or repeat an earlier sentence.
+Do not remove a fact merely because its exact phrase is absent from a single citation:
+find the relevant source passage. For skills, retain supported draft details and
+change only incorrect, redundant or materially lower-priority items. The coverage
+plan is a guide, not a reason to replace stronger supported manager-specific facts.
 Sentence 1 MUST start with the candidate's actual FIRST NAME from the draft/source.
 Never replace it with a nameless occupational fragment or another person's name.
 
@@ -16194,6 +16471,8 @@ def fred_validate_grounded_tailoring(
     spotlight_transcript,
     data,
     candidate_clarifications="",
+    priority_plan=None,
+    record_coverage=True,
 ):
     """Deterministically audit Freddie Summary/Skills evidence after AI fact-check."""
     errors = []
@@ -16428,11 +16707,41 @@ def fred_validate_grounded_tailoring(
                     + ", ".join(detail_negated)
                 )
 
-    plan = fred_v81_resume_priority_plan(structured_req, candidate_evidence_source)
+    plan = priority_plan if priority_plan is not None else fred_v81_resume_priority_plan(structured_req, candidate_evidence_source)
     coverage_issues = fred_v81_resume_coverage_issues(data, plan)
-    fred_record_qa("resume_priority_coverage", {"plan": plan, "missing": coverage_issues})
+    if record_coverage:
+        fred_record_qa("resume_priority_coverage", {"plan": plan, "missing": coverage_issues})
     errors.extend(coverage_issues)
     return errors
+
+
+def fred_v84_preserve_verified_repair_sentences(before, after, before_errors, validate, plan):
+    """Retain supported audited prose when a later repair needlessly rewrites it.
+    Never revert a hard-error or evidence-error sentence; revalidate trial output.
+    This operates only after the independent audit has supplied citations.
+    """
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return after
+    old, new = before.get('SUMMARY_SENTENCES'), after.get('SUMMARY_SENTENCES')
+    if not isinstance(old, list) or not isinstance(new, list) or len(old) != 4 or len(new) != 4:
+        return after
+    chosen = copy.deepcopy(after)
+    errors = validate(chosen)
+    missing = set(fred_v81_resume_coverage_issues(chosen, plan))
+    for i in range(4):
+        if not isinstance(old[i], dict) or not isinstance(new[i], dict) or old[i] == new[i]:
+            continue
+        if any(e.startswith(f'SUMMARY sentence {i+1} ') for e in before_errors):
+            continue
+        trial = copy.deepcopy(chosen)
+        trial['SUMMARY_SENTENCES'][i] = copy.deepcopy(old[i])
+        trial_errors = validate(trial)
+        trial_missing = set(fred_v81_resume_coverage_issues(trial, plan))
+        # No new diagnostics, no lost coverage and no repeated sentences.
+        texts = [fred_clean_generated_text(x.get('text', '')).casefold() for x in trial['SUMMARY_SENTENCES'] if isinstance(x, dict)]
+        if set(trial_errors) <= set(errors) and trial_missing <= missing and len(set(texts)) == 4:
+            chosen, errors, missing = trial, trial_errors, trial_missing
+    return chosen
 
 
 def fred_finalize_grounded_tailoring(data):
@@ -18737,6 +19046,9 @@ ORIGINAL RESUME:
                 title_echoes = _freddie_remove_undated_title_echoes(data.get('Experience', []))
                 if title_echoes:
                     fred_record_qa('undated_title_echoes_removed', title_echoes)
+                dated_echoes = _freddie_remove_dated_title_echoes(data.get('Experience', []))
+                if dated_echoes:
+                    fred_record_qa('dated_title_echoes_removed', dated_echoes)
                 freddie_presentation = _freddie_source_presentation(data.get('Experience', []), _source_blocks_for_text(raw_text))
 
                 name = re.sub(r"\s+", " ", Candidate_Name.strip())
@@ -19919,6 +20231,7 @@ FULL ORIGINAL RESUME
 {raw_text}
 """
 
+                tailoring_prompt += "\n\nPRIORITY CHECK: Before finalizing, retain the strongest supported current manager screening priorities in the first two sentences, with complementary concrete proof in later sentences. Keep prior-client experience, meaningful overall tenure and relevant measured results when supported. Use the named framework and coding agent if specifically screened and confirmed. Do not repeat the same tool list in consecutive sentences."
                 draft_summary_data = fred_generate_json(
                     API_KEY,
                     tailoring_prompt,
@@ -19985,7 +20298,17 @@ FULL ORIGINAL RESUME
                         candidate_clarifications=freddie_grounding_clarifications,
                     )
 
-                if 'pre_repair_data' in locals():
+                if actionable_grounding_errors:
+                    audit_plan = fred_v81_resume_priority_plan(req_analysis,
+                        fred_candidate_evidence_text(raw_text, freddie_grounding_clarifications))
+                    def validate_repair_trial(trial):
+                        return fred_validate_grounded_tailoring(raw_text, req_analysis, Job_Description,
+                            MSP_Notes, Call_Transcript, trial,
+                            candidate_clarifications=freddie_grounding_clarifications,
+                            priority_plan=audit_plan, record_coverage=False)
+                    audited_summary_data = fred_v84_preserve_verified_repair_sentences(
+                        pre_repair_data, audited_summary_data, pre_repair_errors, validate_repair_trial, audit_plan)
+                    freddie_grounding_errors = validate_repair_trial(audited_summary_data)
                     old_missing = {x for x in pre_repair_errors if x.startswith("Candidate-supported priority omitted")}
                     new_missing = {x for x in freddie_grounding_errors if x.startswith("Candidate-supported priority omitted")}
                     old_hard = sum(fred_grounding_error_is_hard(x) for x in pre_repair_errors)
