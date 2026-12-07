@@ -1,3 +1,4 @@
+# v87: non-Fannie/Freddie production regression repairs; based directly on v86.
 # v86 production QA corrections: reviewed non-Fannie/Freddie clients only; based directly on v84.
 # v84 Freddie source completeness, skill evidence consistency, priority-preserving audit and comments QA.
 # v83 Freddie comments grounding and partial-package email reliability.
@@ -4236,7 +4237,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v86"
+_FORMATTER_BUILD_VERSION = "v87"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4777,7 +4778,7 @@ def notify_formatter_usage(
         body_lines.extend(["", "FREDDIE TAILORING / VNDLY QA DETAILS:",
                            json.dumps(state["freddie_qa_details"], ensure_ascii=False, indent=2, default=str)])
     if state.get("v86_qa_details"):
-        body_lines.extend(["", "V86 PRODUCTION QA DETAILS:", json.dumps(state["v86_qa_details"], ensure_ascii=False, indent=2, default=str)])
+        body_lines.extend(["", "V87 PRODUCTION QA DETAILS:", json.dumps(state["v86_qa_details"], ensure_ascii=False, indent=2, default=str)])
     if warnings:
         body_lines.extend(["", "WARNINGS RECORDED DURING THIS RUN:"])
         for index, warning in enumerate(warnings, start=1):
@@ -6492,6 +6493,24 @@ def _v86_header_for_role(role, blocks):
     return hits[0] if len(hits)==1 else None
 
 
+def _v87_is_role_title_metadata(text, role):
+    """Recognize an exact title with only an explicit employment/location suffix.
+    Comparison only: never change actual source wording or displayed titles.
+    """
+    value=str(text or '').strip()
+    title=_normalize_source_match(clean_job_title(role.get('Title','')))
+    if not title or not value or len(value)>200:
+        return False
+    parts=re.split(r'\s*\|\s*',value)
+    base=parts[0].strip()
+    suffixes=[x.strip() for x in parts[1:] if x.strip()]
+    if any(not (re.fullmatch(r'(?:fully\s+)?(?:remote|hybrid|on[ -]?site|contract(?:or)?|temporary|temp|full[ -]?time|part[ -]?time)',x,re.I) or re.fullmatch(r"[A-Za-z .'-]+,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?",x)) for x in suffixes):
+        return False
+    # Remove only employment-type suffixes, not project/client qualifiers.
+    base=re.sub(r'\s*\((?:contract|contractor|temporary|temp|full[ -]?time|part[ -]?time)\)\s*$', '', base, flags=re.I).strip(' |,-')
+    return _normalize_source_match(base) == title
+
+
 def _v86_owned_interval_items(experience, role_index, blocks, anchors):
     """Exact source paragraphs from a proven role interval, including short context.
     If the interval is ambiguous, let the existing fallback handle it.
@@ -6536,6 +6555,8 @@ def _v86_owned_interval_items(experience, role_index, blocks, anchors):
             continue
         # True title/company metadata only; do not discard arbitrary short headings.
         if norm in {company,title} or (j <= anchor+3 and _looks_like_company_location_metadata(text,role)):
+            continue
+        if j <= anchor+3 and not b.get('is_list') and _v87_is_role_title_metadata(text, role):
             continue
         if j<=anchor+3 and not b.get('is_list') and (company in norm or title in norm):
             dates=_fannie_parse_any_date_range(role.get('Dates',''))
@@ -6726,7 +6747,8 @@ def _v86_skill_prompt(prompt, timeline, count, matrix=False):
         except (ValueError,TypeError):continue
         if isinstance(template,dict) and 'SUMMARY1' in template and all(f'YEARS{i}' in template and f'SKILL{i}' in template for i in range(1,count+1)):
             chosen=(pos,raw,template);break
-    if chosen is None:return prompt
+    if chosen is None:
+        raise RuntimeError("Reviewed-client skills output schema was not found; cannot safely generate dated skill evidence.")
     pos,raw,template=chosen
     for i in range(1,count+1):
         template[f'SKILL{i}_ROLE_EVIDENCE']=[{'role_id':'','evidence_id':'','quote':''}]
@@ -6740,18 +6762,113 @@ def _v86_skill_prompt(prompt, timeline, count, matrix=False):
     rules=("\nSOURCE-VERIFIED DATED ROLE INDEX (full resume above):\n"+json.dumps(compact,ensure_ascii=False)+
            "\nFor each skill, cite every materially relevant dated role using SKILLn_ROLE_EVIDENCE, with role_id, evidence_id, and optional verbatim quote. "
            "Use a specific evidence item proving that skill in that role, not unrelated work or generic tenure. "
-           "The excerpt is for identification; the full source item is retained for verification. Leave quote blank if uncertain. "
+           "The excerpt is for identification; the full source item is retained for verification. Prefer exact role_id and evidence_id with an EMPTY quote; a short exact technology excerpt is also allowed. "
            "Count only nonoverlapping periods of actual relevant experience; exclude gaps and unrelated roles. "
-           "A full role span is an upper bound, not proof of continuous use. Estimate conservatively. "
+           "A full role span is an upper bound, not proof of continuous use. Estimate conservatively. For every skill with accepted dated evidence, supply a conservative YEARS estimate when supportable; do not omit it simply because an exact duration is not written. If the evidence cannot support even a conservative estimate, leave YEARS blank. "
            "Use the latest relevant role end as last-used year; current requires evidence in an ongoing role. "
            "A dated environment inventory can support a named technology, but not continuous usage. "
-           "Never count a role merely because its employer appears in the resume. "
+           "Never count a role merely because its employer appears in the resume. Years describe the competency category, not every parenthetical tool; omit unrelated tools and avoid duplicate skill categories. Prioritize source-supported distinctive job-specific projects and responsibilities over generic or overlapping competencies, especially where the role has a specialized domain. A project nested within a longer job does not establish its own full-span tenure. Preserve important role-relevant quantified accomplishments across distinct summary bullets without repetition. "
            "Do not infer training or exposure equals hands-on work. Leave tenure blank if no relevant dated evidence. "
            "Use candidate answers only as secondary evidence; job notes and question wording are not candidate facts. "
            "Leave SKILLn_TENURE_QUOTE empty unless a complete verbatim source sentence directly quantifies tenure for that SAME skill. "
            "All evidence fields are QA-only, never displayed. Current date (Eastern): "+_formatter_current_date_iso())
     rules+=("\nDeloitte: preserve the exact requested skill label; YEARS is X+ years only (or <1 year), and companies are the cited source employers." if matrix else "\nYEARS format is X+ years, current or X+ years, YYYY (or <1 year, YYYY/current).")
     return prompt+'\n'+rules
+
+
+def _v87_skill_reference_audit(payload, idx, timeline):
+    rows={str(r['role_id']):r for r in timeline or []}
+    refs=payload.get(f'SKILL{idx}_ROLE_EVIDENCE',[])
+    accepted=[]; rejected=[]
+    if not isinstance(refs,list):
+        return [], [{'reference':refs,'reason':'Evidence references must be a list.'}]
+    def exact_excerpt(quote,item):
+        q=_normalize_source_match(quote); t=_normalize_source_match(item)
+        if not q:return True
+        if q==t:return True
+        if len(q)<2:return False
+        # Token boundaries prevent e.g. SQL matching MySQL or Java matching JavaScript.
+        return bool(re.search(r'(?<![\w])'+re.escape(q)+r'(?![\w])',t))
+    for ref in refs:
+        if not isinstance(ref,dict):
+            rejected.append({'reference':ref,'reason':'Invalid evidence reference.'});continue
+        rid=str(ref.get('role_id','')).strip();eid=str(ref.get('evidence_id','') or '').strip()
+        quote=str(ref.get('quote','') or '').strip();role=rows.get(rid)
+        if not role or not _fannie_parse_any_date_range(role.get('dates','')):
+            rejected.append({'reference':ref,'reason':'Unknown or undated role.'});continue
+        evidence=role.get('evidence',[]); selected=None
+        if eid:
+            choices={str(j+1):item for j,item in enumerate(evidence)}
+            item=choices.get(eid)
+            if item and exact_excerpt(quote,item):selected=item
+        elif len(_normalize_source_match(quote))>=12:
+            matches=[(str(j+1),item) for j,item in enumerate(evidence) if exact_excerpt(quote,item)]
+            if len(matches)==1:eid,selected=matches[0]
+        if not selected:
+            rejected.append({'reference':ref,'company':role.get('company',''),'dates':role.get('dates',''),'reason':'No exact excerpt in the cited evidence item.'});continue
+        accepted.append({'role_id':rid,'evidence_id':eid,'company':role.get('company',''),'dates':role['dates'],'source_evidence':selected})
+    return accepted,rejected
+
+
+def _v87_bound_skill_dates(payload, idx, timeline, raw_text, detail):
+    """Retain verified references; calculate only from accepted role intervals.
+    Reuse the unchanged Fannie arithmetic on normalized references, never alter
+    Fannie validation or permit an explicit quote to enlarge this ceiling.
+    """
+    accepted,rejected=_v87_skill_reference_audit(payload,idx,timeline)
+    trial=dict(payload)
+    # Fannie requires an evidence item of >=12 characters. Exact shorter source
+    # inventory items are kept only if sufficiently descriptive; never pad text.
+    usable=[r for r in accepted if len(_normalize_source_match(r['source_evidence']))>=12]
+    rejected += [{'reference':{'role_id':r['role_id'],'evidence_id':r['evidence_id']},'reason':'Evidence item too short to establish competency.'} for r in accepted if r not in usable]
+    trial[f'SKILL{idx}_ROLE_EVIDENCE']=[{'role_id':r['role_id'],'evidence_id':r['evidence_id'],'quote':''} for r in usable]
+    trial[f'SKILL{idx}_TENURE_QUOTE']=''
+    value,issue=_fannie_skill_years_from_evidence(trial,idx,timeline,raw_text,detail)
+    detail['rejected']=rejected
+    detail['partial_reference_recovery']=bool(usable and rejected)
+    # A rejected distinct role is never counted, even if it might add tenure.
+    # Keep independently established lower estimate; flag incomplete evidence.
+    return value,issue
+
+
+def _v87_repair_missing_skill_proposals(payload, timeline, raw_text, client_label, ai_client, models_to_try, count=4, matrix=False):
+    """At most one additional request, only for rows with verified dated evidence
+    but missing/malformed numeric proposals. Never assign the role-span ceiling
+    automatically. No new skills, references, summaries, employers, or tools.
+    """
+    result=dict(payload or {}); pending=[]; keys={}
+    for i in range(1,count+1):
+        if not str(result.get(f'SKILL{i}','') or '').strip():continue
+        proposed=str(result.get(f'YEARS{i}','') or '').strip()
+        valid=r'(?:\d+\+ years|<1 year)' if matrix else r'(?:\d+\+ years|<1 year),\s*(?:current|(?:19|20)\d{2})'
+        if re.fullmatch(valid,proposed,re.I):continue
+        trial=dict(result);trial[f'YEARS{i}']='' # calculate ceiling without guessing a proposal
+        detail={};_v87_bound_skill_dates(trial,i,timeline,raw_text,detail)
+        if not detail.get('accepted') or 'dated_tenure_ceiling_years' not in detail:continue
+        pending.append({'row':i,'skill':result[f'SKILL{i}'],'maximum_years':detail['dated_tenure_ceiling_years'],'evidence':detail['accepted']})
+        keys[f'YEARS{i}']=''
+    if not pending:return result
+    audit={'attempted_rows':[r['row'] for r in pending],'recovered':{},'unresolved':[]}
+    try:
+        prompt=("Estimate ONLY the missing skill-duration proposals below from the verified source excerpts and role dates. "
+                "A role span is an upper bound, not proof of continuous technology use. Do not assume the candidate used a technology for the whole role. "
+                "Return a conservative category-level estimate only when the nature and duration of the described work reasonably support it. "
+                "Do not transfer overall tenure to a specific skill, count overlapping periods twice, or make up experience. If uncertain return an empty string. "
+                "Do not change any skill labels or output any additional facts. " +
+                ("Use X+ years or <1 year only. " if matrix else "Use X+ years, YYYY or X+ years, current (or <1 year with recency). Python independently verifies the date. ")+
+                "\nVerified evidence:\n"+json.dumps(pending,ensure_ascii=False)+"\nReturn ONLY valid JSON:\n"+json.dumps(keys))
+        response=ai_client.models.generate_content(model=models_to_try[0],contents=prompt,config=types.GenerateContentConfig(response_mime_type='application/json'))
+        repaired=repair_and_load_json(response.text)
+        for row in pending:
+            i=row['row'];key=f'YEARS{i}';value=str(repaired.get(key,'') or '').strip()
+            valid=r'(?:\d+\+ years|<1 year)' if matrix else r'(?:\d+\+ years|<1 year),\s*(?:current|(?:19|20)\d{2})'
+            if re.fullmatch(valid,value,re.I):
+                result[key]=value;audit['recovered'][key]=value
+            else:audit['unresolved'].append(key)
+    except Exception as exc:
+        audit['error']=str(exc);audit['unresolved']=list(keys)
+    _v86_record(client_label,'missing_tenure_proposal_repair',audit)
+    return result
 
 
 def _v86_verify_skill_dates(payload, timeline, raw_text, client, count=4, matrix=False):
@@ -6775,7 +6892,7 @@ def _v86_verify_skill_dates(payload, timeline, raw_text, client, count=4, matrix
         core=label.split('(')[0].strip()
         p[f'SKILL{i}_TENURE_QUOTE']=''  # Never enlarge the source-owned date ceiling.
         detail={}
-        value,issue=_fannie_skill_years_from_evidence(p,i,timeline,raw_text,detail)
+        value,issue=_v87_bound_skill_dates(p,i,timeline,raw_text,detail)
         detail['proposed_explicit_tenure_quote']=quote
         # A direct statement such as "10 years of hands-on Siemens Teamcenter"
         # may LOWER an otherwise generous role-span bound, never increase it.
@@ -6792,14 +6909,26 @@ def _v86_verify_skill_dates(payload, timeline, raw_text, client, count=4, matrix
             value=value.split(',')[0] if value else ''
             accepted=detail.get('accepted',[])
             companies=list(dict.fromkeys(str(x.get('company','')).strip() for x in accepted if str(x.get('company','')).strip()))
-            result[f'SKILL{i}COMPANIES']=', '.join(companies) if not issue else ''
+            result[f'SKILL{i}COMPANIES']=', '.join(companies) if companies and 'dated_tenure_ceiling_years' in detail else 'Not specified'
+        if not value:
+            value='Not specified'
+            # Date only is useful when the role ownership and date ceiling passed.
+            # This is the last documented role year, not a duration estimate.
+            if not matrix and 'dated_tenure_ceiling_years' in detail:
+                ends=[_fannie_parse_any_date_range(r['dates'])[1] for r in detail.get('accepted',[])]
+                if ends:
+                    recency='current' if any(e[2]=='current' for e in ends) else str(max(e[0] for e in ends))
+                    value=f'Not specified, {recency}'
         result[f'YEARS{i}']=value
         detail.update({'displayed_years':value,'original_proposal':original})
         audit.append(detail)
         if issue:issues.append(f'{label}: {issue}')
+        if detail.get('rejected') and not issue:
+            issues.append(f'{label}: rejected reference(s) excluded; displayed duration uses accepted dated evidence only.')
     _v86_record(client,'skill_tenure',audit)
     if issues:
-        notify_formatter_diagnostic(client,'WARNING','One or more skill durations could not be source-verified; unverified dates left blank.',raw_text=raw_text,technical_details='\n'.join(issues))
+        st.warning('Review the skills experience fields before submission. Unverified durations are marked Not specified; rejected references were excluded from calculations.')
+        notify_formatter_diagnostic(client,'WARNING','One or more skill durations or references require review; unsupported durations are not specified and rejected references are excluded.',raw_text=raw_text,technical_details='\n'.join(issues))
     return result
 
 
@@ -22216,6 +22345,9 @@ def capital_one_app():
                                 qa_text=qa_text,
                             )
 
+                            if not all(str(summary_data.get(f"SUMMARY{i}", "") or "").strip() for i in range(1,5)):
+                                raise RuntimeError("Tailoring returned incomplete summary bullets.")
+                            summary_data = _v87_repair_missing_skill_proposals(summary_data, v86_timeline, raw_text, 'Capital One', client, models_to_try)
                             summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'Capital One')
                             mapping["SUMMARY1"] = capital_one_clean_summary_style(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = capital_one_clean_summary_style(summary_data.get("SUMMARY2", ""))
@@ -22230,7 +22362,7 @@ def capital_one_app():
                             mapping["SKILL4"] = _sanitize_ai_generated_text(summary_data.get("SKILL4", ""))
                             mapping["YEARS4"] = _sanitize_ai_generated_text(summary_data.get("YEARS4", ""))
                         except Exception as e:
-                            st.warning(f"⚠️ Warning: Summary generation failed. Proceeding without it. ({e})")
+                            raise RuntimeError(f"Capital One tailoring failed; no incomplete submission was created. ({e})") from e
 
                     # 1. Generate the .docx file first
                     docx_file = f"Submission_CapitalOne_{name.replace(' ', '_')}.docx"
@@ -23021,6 +23153,9 @@ def cbre_app():
                                 client_label="CBRE",
                             )
 
+                            if not all(str(summary_data.get(f"SUMMARY{i}", "") or "").strip() for i in range(1,5)):
+                                raise RuntimeError("Tailoring returned incomplete summary bullets.")
+                            summary_data = _v87_repair_missing_skill_proposals(summary_data, v86_timeline, raw_text, 'CBRE', client, models_to_try)
                             summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'CBRE')
                             mapping["SUMMARY1"] = _modern_summary_clean_text(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = _modern_summary_clean_text(summary_data.get("SUMMARY2", ""))
@@ -23035,7 +23170,7 @@ def cbre_app():
                             mapping["SKILL4"] = _sanitize_ai_generated_text(summary_data.get("SKILL4", ""))
                             mapping["YEARS4"] = _sanitize_ai_generated_text(summary_data.get("YEARS4", ""))
                         except Exception as e:
-                            st.warning(f"⚠️ Warning: Summary generation failed. Proceeding without it. ({e})")
+                            raise RuntimeError(f"CBRE tailoring failed; no incomplete submission was created. ({e})") from e
 
                     out_file = f"Submission_CBRE_{name.replace(' ', '_')}.docx"
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
@@ -23689,6 +23824,9 @@ def bnsf_app():
                                 client_label="BNSF",
                             )
 
+                            if not all(str(summary_data.get(f"SUMMARY{i}", "") or "").strip() for i in range(1,5)):
+                                raise RuntimeError("Tailoring returned incomplete summary bullets.")
+                            summary_data = _v87_repair_missing_skill_proposals(summary_data, v86_timeline, raw_text, 'BNSF', client, models_to_try)
                             summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'BNSF')
                             mapping["SUMMARY1"] = _bnsf_clean_summary_style(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = _bnsf_clean_summary_style(summary_data.get("SUMMARY2", ""))
@@ -23703,7 +23841,7 @@ def bnsf_app():
                             mapping["SKILL4"] = _sanitize_ai_generated_text(summary_data.get("SKILL4", ""))
                             mapping["YEARS4"] = _sanitize_ai_generated_text(summary_data.get("YEARS4", ""))
                         except Exception as e:
-                            st.warning(f"⚠️ Warning: Summary generation failed. Proceeding without it. ({e})")
+                            raise RuntimeError(f"BNSF tailoring failed; no incomplete submission was created. ({e})") from e
 
                     out_file = f"Submission_BNSF_{name.replace(' ', '_')}.docx"
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
@@ -24070,6 +24208,9 @@ def dallas_generic_app():
                                 client_label="Dallas Generic",
                             )
 
+                            if not all(str(summary_data.get(f"SUMMARY{i}", "") or "").strip() for i in range(1,5)):
+                                raise RuntimeError("Tailoring returned incomplete summary bullets.")
+                            summary_data = _v87_repair_missing_skill_proposals(summary_data, v86_timeline, raw_text, 'Dallas Generic', client, models_to_try)
                             summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'Dallas Generic')
                             mapping["SUMMARY1"] = _modern_summary_clean_text(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = _modern_summary_clean_text(summary_data.get("SUMMARY2", ""))
@@ -24084,7 +24225,7 @@ def dallas_generic_app():
                             mapping["SKILL4"] = _sanitize_ai_generated_text(summary_data.get("SKILL4", ""))
                             mapping["YEARS4"] = _sanitize_ai_generated_text(summary_data.get("YEARS4", ""))
                         except Exception as e:
-                            st.warning(f"⚠️ Warning: Summary generation failed. Proceeding without it. ({e})")
+                            raise RuntimeError(f"Dallas Generic tailoring failed; no incomplete submission was created. ({e})") from e
 
                     out_file = f"Submission_DallasGeneric_{name.replace(' ', '_')}.docx"
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
@@ -26825,7 +26966,7 @@ def deloitte_app():
                                 ========================
                                 Return exactly five distinct summary strings mapped to SUMMARY1 through SUMMARY5.
 
-                                - SUMMARY1 (Anchor): Use the candidate's FIRST NAME. State their actual role/expertise and the strongest resume-supported match to the primary requirement. {source_years_instruction}
+                                - SUMMARY1 (Anchor): Use the candidate's FIRST NAME. State their actual role/expertise and the strongest resume-supported match to the primary requirement. {source_years_instruction} Use only the exact total career-years claim here, or omit years entirely. Put any explicitly supported skill-specific tenure in the skills matrix rather than SUMMARY1.
                                 - SUMMARY2 (Most Relevant Evidence): No pronouns or candidate name. Start with a concrete factual verb. Name the current/most recent employer only when useful and describe the most directly relevant implementation/configuration work from the resume.
                                 - SUMMARY3 (Execution): No pronouns or candidate name. Use concrete evidence such as requirements, configuration, integrations, testing, migration, cutover, go-live, hypercare, troubleshooting, or other delivery stages actually shown in the resume. Do not add vague claims of complexity, scale, or impact unless the resume states them.
                                 - SUMMARY4 (Secondary Expertise): No pronouns or candidate name. Highlight another role-relevant technology, process, architecture, or methodology using factual resume evidence. Do NOT start with "Possesses".
@@ -26877,7 +27018,8 @@ def deloitte_app():
                                 ========================
                                 OUTPUT FORMAT (STRICT)
                                 ========================
-                                Return ONLY valid JSON. If fewer than 8 skills are supported, leave the remaining skill strings empty ("").
+                                If fewer than 8 skills are supported, leave the remaining skill strings empty ("").
+                                Return ONLY valid JSON:
 
                                 {{
                                   "SUMMARY1": "Bullet 1...",
@@ -26958,6 +27100,7 @@ def deloitte_app():
                                         else:
                                             raise api_e
 
+                                summary_data = _v87_repair_missing_skill_proposals(summary_data, v86_timeline, raw_text, "Deloitte", client, models_to_try, count=8, matrix=True)
                                 summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, "Deloitte", count=8, matrix=True)
                                 mapping["SUMMARY1"] = deloitte_clean_summary_style(summary_data.get("SUMMARY1", ""))
                                 mapping["SUMMARY2"] = deloitte_clean_summary_style(summary_data.get("SUMMARY2", ""))
@@ -26965,13 +27108,19 @@ def deloitte_app():
                                 mapping["SUMMARY4"] = deloitte_clean_summary_style(summary_data.get("SUMMARY4", ""))
                                 mapping["SUMMARY5"] = deloitte_clean_summary_style(summary_data.get("SUMMARY5", ""))
                                 
+                                if not all(str(summary_data.get(f"SUMMARY{i}", "") or "").strip() for i in range(1,6)):
+                                    raise RuntimeError("Deloitte tailoring returned incomplete summary bullets.")
+                                _v86_record("Deloitte", "tailoring_completion", {"summary_bullets": 5, "matrix_rows": sum(bool(str(summary_data.get(f"SKILL{i}", "") or "").strip()) for i in range(1,9)), "requested_matrix": Skills_Matrix})
+                                if Skills_Matrix.strip() and not any(str(summary_data.get(f"SKILL{i}", "") or "").strip() for i in range(1,9)):
+                                    st.warning("No requested skills matrix entries were established. Review candidate evidence before submission.")
+                                    notify_formatter_diagnostic("Deloitte", "WARNING", "No requested skills matrix entries were established; review before submitting.", raw_text=raw_text, technical_details="Requested matrix: " + Skills_Matrix)
                                 for i in range(1, 9):
                                     mapping[f"SKILL{i}"] = _sanitize_ai_generated_text(summary_data.get(f"SKILL{i}", ""))
                                     mapping[f"YEARS{i}"] = _sanitize_ai_generated_text(summary_data.get(f"YEARS{i}", ""))
                                     mapping[f"SKILL{i}COMPANIES"] = _sanitize_ai_generated_text(summary_data.get(f"SKILL{i}COMPANIES", ""))
                                     
                             except Exception as e:
-                                st.warning(f"⚠️ Warning: Summary generation failed. Proceeding without it. ({e})")
+                                raise RuntimeError(f"Deloitte standard submission tailoring failed; no incomplete submission was created. ({e})") from e
                     out_file = f"Submission_Deloitte_{final_name.replace(' ', '_')}.docx"
 
                     # Deloitte needs a Word-compatible source because both document
