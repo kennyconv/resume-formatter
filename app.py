@@ -1,3 +1,4 @@
+# v89: UI-only modernization; v88 generation, validation, document and email workflows retained.
 # v88: standard Deloitte tenure-scope and recovery correction; scoped non-Fannie/Freddie QA refinements.
 # v87: non-Fannie/Freddie production regression repairs; based directly on v86.
 # v86 production QA corrections: reviewed non-Fannie/Freddie clients only; based directly on v84.
@@ -64,23 +65,45 @@ from zoneinfo import ZoneInfo
 
 st.set_page_config(page_title="Resume Formatter", layout="wide")
 
-# --- CUSTOM CSS FOR INPUT BOXES ---
-st.markdown(
-    """
-    <style>
-    /* Add a visible outline and subtle background shading to all inputs, text areas, and dropdowns */
-    div[data-baseweb="input"], 
-    div[data-baseweb="base-input"], 
-    div[data-baseweb="select"] {
-        border: 1px solid #7c7c8c !important; /* Gray border */
-        background-color: rgba(128, 128, 128, 0.1) !important; /* Slight transparent shading */
-        border-radius: 6px !important; /* Smooth rounded corners */
+# --- v89: presentation only; all widget keys and processing stay unchanged ---
+st.markdown("""
+<style>
+    :root { --rf-blue: #133763; --rf-hover: #245487; --rf-border: rgba(103, 125, 151, .50); }
+    .stApp .block-container { max-width: 1240px; padding-top: 2.4rem; padding-bottom: 3rem; }
+    .rf-banner { background: #133763; color: #fff; border-radius: 12px; padding: 1.1rem 1.4rem; margin: 0 0 .7rem; }
+    .rf-banner h1 { color: #fff !important; font-size: 1.7rem; line-height: 1.25; margin: 0; padding: 0; font-weight: 650; }
+    .rf-banner p { color: #e0eaf5; margin: .4rem 0 0; font-size: .93rem; }
+    [data-testid="stTextInput"] [data-baseweb="input"],
+    [data-testid="stTextArea"] [data-baseweb="textarea"],
+    [data-testid="stSelectbox"] [data-baseweb="select"] > div {
+        border: 1px solid var(--rf-border) !important;
+        background-color: rgba(112, 140, 170, .06) !important;
+        border-radius: 8px !important;
     }
-    </style>
-    """, 
-    unsafe_allow_html=True
-)
-# ----------------------------------
+    [data-testid="stTextInput"] [data-baseweb="input"]:focus-within,
+    [data-testid="stTextArea"] [data-baseweb="textarea"]:focus-within,
+    [data-testid="stSelectbox"] [data-baseweb="select"]:focus-within > div {
+        border-color: #537eac !important; box-shadow: 0 0 0 2px rgba(83,126,172,.22);
+    }
+    [data-testid="stWidgetLabel"] p { font-weight: 550; }
+    [data-testid="stVerticalBlockBorderWrapper"] { border-radius: 12px; }
+    button[kind="primary"], button[data-testid="stBaseButton-primary"] {
+        background-color: #133763 !important; border-color: #133763 !important;
+        color: #fff !important; border-radius: 8px; font-weight: 600; min-height: 2.65rem;
+    }
+    button[kind="primary"]:hover, button[data-testid="stBaseButton-primary"]:hover {
+        background-color: #245487 !important; border-color: #245487 !important;
+    }
+    button[kind="primary"]:focus-visible, button[data-testid="stBaseButton-primary"]:focus-visible { outline: 3px solid #739bc4; outline-offset: 2px; }
+    button[kind="primary"]:disabled, button[data-testid="stBaseButton-primary"]:disabled { opacity: .55; }
+    [data-testid="stSidebar"] { border-right: 1px solid rgba(103,125,151,.18); }
+    [data-testid="stExpander"] details { border-radius: 8px; }
+    @media (max-width: 640px) {
+        .stApp .block-container { padding-left: 1rem; padding-right: 1rem; }
+        .rf-banner { padding: .9rem 1rem; }
+    }
+</style>
+""", unsafe_allow_html=True)
 
 def check_password():
     """Returns `True` if the user entered the correct password."""
@@ -4238,7 +4261,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v88"
+_FORMATTER_BUILD_VERSION = "v89"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -7372,7 +7395,7 @@ def render_ai_api_configuration(scope_key):
     if using_openai_provider():
         if "OPENAI_API_KEY" in st.secrets:
             api_key = st.secrets["OPENAI_API_KEY"]
-            st.success("✅ OpenAI API Key loaded from Secrets")
+            st.success("AI key configured (OpenAI)")
         else:
             api_key = st.text_input(
                 "OpenAI API Key",
@@ -7380,12 +7403,13 @@ def render_ai_api_configuration(scope_key):
                 key=f"{scope_key}_openai_api_key",
             )
             st.info("Paste your OpenAI API key here to run GPT-6 Luna.")
-        st.caption("Model: GPT-6 Luna | Reasoning: medium | Strict Structured Outputs")
+        with st.expander("Advanced API details", expanded=False):
+            st.caption("Model: GPT-6 Luna | Reasoning: medium | Strict Structured Outputs")
         return api_key
 
     if "API_KEY" in st.secrets:
         api_key = st.secrets["API_KEY"]
-        st.success("✅ Gemini API Key loaded from Secrets")
+        st.success("AI key configured (Gemini)")
     else:
         api_key = st.text_input(
             "Gemini API Key",
@@ -7393,7 +7417,8 @@ def render_ai_api_configuration(scope_key):
             key=f"{scope_key}_gemini_api_key",
         )
         st.info("Paste your Gemini API key here to run the tool.")
-    st.caption("Primary model: Gemini 2.5 Flash | v23 source-fidelity safeguards enabled")
+    with st.expander("Advanced API details", expanded=False):
+        st.caption("Primary model: Gemini 2.5 Flash | v23 source-fidelity safeguards enabled")
     return api_key
 
 
@@ -8703,12 +8728,15 @@ def render_bullhorn_formatter_job_selector(
         else:
             st.session_state[jd_state_key] = ""
 
+    _ui89_requisition_help("job description")
     selected = st.selectbox(
         label,
         options=options,
         key=selector_key,
         on_change=_update_selected_bullhorn_jd,
     )
+    _ui89_requisition_status(selected, req_mapping)
+    st.caption("Job description: " + _ui89_field_status(jd_state_key, selected, req_mapping, "description"))
     return selected, req_mapping
 
 def extract_deloitte_skills_matrix_from_jd(job_description):
@@ -8833,124 +8861,189 @@ def deloitte_skills_matrix_text_from_jd(job_description):
 # ====================================================================
 # --- 🔴 CLIENT APP 1: FANNIE MAE 🔴 ---
 # ====================================================================
+# ====================================================================
+# --- v89 UI HELPERS (read-only; no callbacks, API calls or state writes) ---
+# ====================================================================
+
+def _ui89_requisition_help(fields="job description and notes"):
+    st.caption(
+        f"Choose a requisition to load available {fields}, or leave the dropdown at None "
+        "to enter everything manually. All populated text fields can be edited. "
+        "Changing the selection replaces its associated job fields; review them before generating."
+    )
+
+
+def _ui89_requisition_status(selected, mapping):
+    if selected == "None" or not selected:
+        st.caption("Manual entry · Paste the job details below. No saved requisition is required.")
+    elif selected in mapping:
+        st.caption("Saved requisition selected · Review, edit or supplement the text below.")
+    else:
+        st.caption("Selected requisition not available in the current list · Verify the details or enter them manually.")
+
+
+def _ui89_field_status(key, selected="None", mapping=None, source_key=None):
+    current = str(st.session_state.get(key, "") or "").strip()
+    if not current:
+        return "Empty"
+    row = (mapping or {}).get(selected, {}) if selected != "None" else {}
+    if source_key and row:
+        source = str(row.get(source_key, "") or "").strip()
+        return "Matches saved requisition · Editable" if source and current == source else "Edited or manually entered"
+    return "Text entered · Editable"
+
+
+def _ui89_qa_status(prefix):
+    pairs = [(bool(str(st.session_state.get(f"{prefix}_q{i}", "") or "").strip()),
+              bool(str(st.session_state.get(f"{prefix}_a{i}", "") or "").strip())) for i in range(1, 6)]
+    count = sum(q or a for q, a in pairs)
+    complete = sum(q and a for q, a in pairs)
+    st.caption(f"{count}/5 entries started · {complete} complete question/answer pairs. Enter any questions required by the client.")
+
+
+def _ui89_upload_hint():
+    st.caption("Upload the original candidate resume (PDF, DOCX or DOC). Review the generated document and any warnings before submitting.")
+
+
+def _ui89_result_heading():
+    st.subheader("Generated document")
+    st.caption("Download and review the document before submitting. Address any warnings shown above or below.")
+
+
 def fannie_mae_app():
     TEMPLATE_FILENAME = "Template.docx"
-    st.title("Fannie Mae Precision Extractor")
+    st.subheader('Fannie Mae Submission')
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("fannie")
 
-    st.header("📋 Candidate Information")
-    Candidate_Name = st.text_input(
-        "Candidate Name (as it should appear on the Fannie submission)",
-        key="fm_name",
-    )
-    col1, col2 = st.columns(2)
-    with col1:
-        Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="fm_loc")
-        Remote_or_Onsite = st.selectbox("Remote or Onsite", ["Remote", "Onsite"], index=1, key="fm_rem")
-    with col2:
-        Former_FM = st.selectbox("Former FM", ["Y - Per CRC, this candidate is eligible for rehire", "N"], index=1, key="fm_form")
-        LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="fm_link")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
+        Candidate_Name = st.text_input(
+            "Candidate Name (as it should appear on the Fannie submission)",
+            key="fm_name",
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="fm_loc")
+            Remote_or_Onsite = st.selectbox("Remote or Onsite", ["Remote", "Onsite"], index=1, key="fm_rem")
+        with col2:
+            Former_FM = st.selectbox("Former FM", ["Y - Per CRC, this candidate is eligible for rehire", "N"], index=1, key="fm_form")
+            LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="fm_link")
 
-    st.header("🎤 Supplier Technical Interview Results")
-    # Row 1
-    row1_c1, row1_c2 = st.columns(2)
-    Question_1 = row1_c1.text_input("Question 1", key="fm_q1")
-    Answer_1 = row1_c2.text_area("Answer 1", height=68, key="fm_a1")
+    with st.container(border=True):
+        st.subheader("2. Supplier technical interview")
+        _ui89_qa_status('fm')
+        with st.expander("Questions and answers (up to five)", expanded=False):
+            # Row 1
+            row1_c1, row1_c2 = st.columns(2)
+            Question_1 = row1_c1.text_input("Question 1", key="fm_q1")
+            Answer_1 = row1_c2.text_area("Answer 1", height=68, key="fm_a1")
 
-    # Row 2
-    row2_c1, row2_c2 = st.columns(2)
-    Question_2 = row2_c1.text_input("Question 2", key="fm_q2")
-    Answer_2 = row2_c2.text_area("Answer 2", height=68, key="fm_a2")
+            # Row 2
+            row2_c1, row2_c2 = st.columns(2)
+            Question_2 = row2_c1.text_input("Question 2", key="fm_q2")
+            Answer_2 = row2_c2.text_area("Answer 2", height=68, key="fm_a2")
 
-    # Row 3
-    row3_c1, row3_c2 = st.columns(2)
-    Question_3 = row3_c1.text_input("Question 3", key="fm_q3")
-    Answer_3 = row3_c2.text_area("Answer 3", height=68, key="fm_a3")
+            # Row 3
+            row3_c1, row3_c2 = st.columns(2)
+            Question_3 = row3_c1.text_input("Question 3", key="fm_q3")
+            Answer_3 = row3_c2.text_area("Answer 3", height=68, key="fm_a3")
 
-    # Row 4
-    row4_c1, row4_c2 = st.columns(2)
-    Question_4 = row4_c1.text_input("Question 4", key="fm_q4")
-    Answer_4 = row4_c2.text_area("Answer 4", height=68, key="fm_a4")
+            # Row 4
+            row4_c1, row4_c2 = st.columns(2)
+            Question_4 = row4_c1.text_input("Question 4", key="fm_q4")
+            Answer_4 = row4_c2.text_area("Answer 4", height=68, key="fm_a4")
 
-    # Row 5
-    row5_c1, row5_c2 = st.columns(2)
-    Question_5 = row5_c1.text_input("Question 5", key="fm_q5")
-    Answer_5 = row5_c2.text_area("Answer 5", height=68, key="fm_a5")
+            # Row 5
+            row5_c1, row5_c2 = st.columns(2)
+            Question_5 = row5_c1.text_input("Question 5", key="fm_q5")
+            Answer_5 = row5_c2.text_area("Answer 5", height=68, key="fm_a5")
 
-    st.header("📝 Job Description & Notes")
+    with st.container(border=True):
+        st.subheader('3. Requisition details')
 
-    # v70: Fannie requisitions come exclusively from the dedicated private
-    # Fieldglass Jobs workbook. The selected row auto-populates the authoritative
-    # Description, Chat Messages, and Spotlight Call Transcript columns.
-    options, req_mapping = _fannie_formatter_requisition_options()
+        # v70: Fannie requisitions come exclusively from the dedicated private
+        # Fieldglass Jobs workbook. The selected row auto-populates the authoritative
+        # Description, Chat Messages, and Spotlight Call Transcript columns.
+        options, req_mapping = _fannie_formatter_requisition_options()
 
-    if "fm_jd" not in st.session_state:
-        st.session_state.fm_jd = ""
-    if "fm_notes" not in st.session_state:
-        st.session_state.fm_notes = ""
-    if "fm_trans" not in st.session_state:
-        st.session_state.fm_trans = ""
-
-    if "fm_additional_context" not in st.session_state:
-        st.session_state.fm_additional_context = ""
-
-    def update_jd_text():
-        # Prevent notes for a different requisition from silently carrying over.
-        st.session_state.fm_additional_context = ""
-        selected = st.session_state.get("fm_req_selector", "None")
-        if selected != "None" and selected in req_mapping:
-            selected_row = req_mapping[selected]
-            st.session_state.fm_jd = str(
-                selected_row.get("description", "") or ""
-            ).strip()
-            st.session_state.fm_notes = str(
-                selected_row.get("chat_messages", "") or ""
-            ).strip()
-            st.session_state.fm_trans = str(
-                selected_row.get("spotlight_transcript", "") or ""
-            ).strip()
-        else:
+        if "fm_jd" not in st.session_state:
             st.session_state.fm_jd = ""
+        if "fm_notes" not in st.session_state:
             st.session_state.fm_notes = ""
+        if "fm_trans" not in st.session_state:
             st.session_state.fm_trans = ""
 
-    selected_req = st.selectbox(
-        "🔍 Select a Fannie Mae Requisition (Type to search):",
-        options=options,
-        key="fm_req_selector",
-        on_change=update_jd_text,
-    )
+        if "fm_additional_context" not in st.session_state:
+            st.session_state.fm_additional_context = ""
 
-    Job_Description = st.text_area(
-        "1. Official Job Description (Paste generic JD here):", 
-        height=150, 
-        key="fm_jd"
-    )
+        def update_jd_text():
+            # Prevent notes for a different requisition from silently carrying over.
+            st.session_state.fm_additional_context = ""
+            selected = st.session_state.get("fm_req_selector", "None")
+            if selected != "None" and selected in req_mapping:
+                selected_row = req_mapping[selected]
+                st.session_state.fm_jd = str(
+                    selected_row.get("description", "") or ""
+                ).strip()
+                st.session_state.fm_notes = str(
+                    selected_row.get("chat_messages", "") or ""
+                ).strip()
+                st.session_state.fm_trans = str(
+                    selected_row.get("spotlight_transcript", "") or ""
+                ).strip()
+            else:
+                st.session_state.fm_jd = ""
+                st.session_state.fm_notes = ""
+                st.session_state.fm_trans = ""
 
-    Chat_Notes = st.text_area(
-        "2. Fieldglass Chat Notes (Optional - Overrides JD):", 
-        height=100, 
-        key="fm_notes"
-    )
+        _ui89_requisition_help('job description, Fieldglass chat notes and spotlight transcript')
+        selected_req = st.selectbox(
+            "🔍 Select a Fannie Mae Requisition (Type to search):",
+            options=options,
+            key="fm_req_selector",
+            on_change=update_jd_text,
+        )
+        _ui89_requisition_status(selected_req, req_mapping)
 
-    Call_Transcript = st.text_area(
-        "3. Spotlight Call Transcript (Optional - Highest Priority):", 
-        height=100, 
-        key="fm_trans"
-    )
+        st.caption("Job description: " + _ui89_field_status('fm_jd', selected_req, req_mapping, 'description'))
+        Job_Description = st.text_area(
+            "1. Official Job Description (Paste generic JD here):", 
+            height=150, 
+            key="fm_jd"
+        )
 
-    Additional_Context = st.text_area(
-        "4. Additional Recruiting Context & Notes (Optional):",
-        height=100, key="fm_additional_context",
-        help="Manager meeting notes, feedback, candidate-confirmed clarifications or other relevant context. Identify source/date when known. Review or clear candidate-specific notes before changing candidates."
-    )
-    st.header("📂 File Uploads")
-    resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="fm_res")
+        st.caption('Fieldglass chat notes' + ": " + _ui89_field_status('fm_notes', selected_req, req_mapping, 'chat_messages'))
+        with st.expander('Fieldglass chat notes', expanded=False):
+            Chat_Notes = st.text_area(
+                "2. Fieldglass Chat Notes (Optional - Overrides JD):", 
+                height=100, 
+                key="fm_notes"
+            )
 
-    if st.button("🚀 Generate Fannie Mae Submission", type="primary"):
+        st.caption('Spotlight call transcript' + ": " + _ui89_field_status('fm_trans', selected_req, req_mapping, 'spotlight_transcript'))
+        with st.expander('Spotlight call transcript', expanded=False):
+            Call_Transcript = st.text_area(
+                "3. Spotlight Call Transcript (Optional - Highest Priority):", 
+                height=100, 
+                key="fm_trans"
+            )
+
+        st.caption('Additional recruiting context' + ": " + _ui89_field_status('fm_additional_context'))
+        with st.expander('Additional recruiting context', expanded=False):
+            Additional_Context = st.text_area(
+                "4. Additional Recruiting Context & Notes (Optional):",
+                height=100, key="fm_additional_context",
+                help="Manager meeting notes, feedback, candidate-confirmed clarifications or other relevant context. Identify source/date when known. Review or clear candidate-specific notes before changing candidates."
+            )
+    with st.container(border=True):
+        st.subheader('4. Original resume')
+        _ui89_upload_hint()
+        resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="fm_res")
+
+    if st.button("🚀 Generate Fannie Mae Submission", type="primary", use_container_width=True):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -9762,13 +9855,15 @@ def fannie_mae_app():
                     )
                     
                     with open(out_file, "rb") as file:
-                        btn = st.download_button(
-                            label="⬇️ Download Generated Document",
-                            data=file,
-                            file_name=out_file,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary"
-                        )
+                        with st.container(border=True):
+                            _ui89_result_heading()
+                            btn = st.download_button(
+                                label="⬇️ Download Generated Document",
+                                data=file,
+                                file_name=out_file,
+                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                type="primary", use_container_width=True
+                            )
                     
                     st.success(f"✅ Success! Document is ready for download.")
 
@@ -18621,426 +18716,437 @@ def process_freddie_word_doc(
 def freddie_mac_app():
     TEMPLATE_FILENAME = "Freddie_Mac_Template.docx"
 
-    st.title("Freddie Mac Precision Extractor")
+    st.subheader('Freddie Mac Submission')
 
     # ================================================================
     # API CONFIGURATION
     # ================================================================
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("freddie")
 
     # ================================================================
     # CANDIDATE INFORMATION
     # ================================================================
 
-    st.header("📋 Candidate Information")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
 
-    Candidate_Name = st.text_input(
-        "Candidate Name (as it should appear on the Freddie Mac submission)",
-        key="fred_name",
-    )
+        Candidate_Name = st.text_input(
+            "Candidate Name (as it should appear on the Freddie Mac submission)",
+            key="fred_name",
+        )
 
-    # Initialize dependent fields before widgets are rendered.
-    if "fred_site" not in st.session_state:
-        st.session_state.fred_site = ""
-
-    if "fred_elig" not in st.session_state:
-        st.session_state.fred_elig = "N/A"
-
-    def fred_sync_onsite():
-        if st.session_state.get("fred_onsite") == "No":
-            st.session_state.fred_site = "N/A"
-        elif st.session_state.get("fred_site") == "N/A":
+        # Initialize dependent fields before widgets are rendered.
+        if "fred_site" not in st.session_state:
             st.session_state.fred_site = ""
 
-    def fred_sync_former_cw():
-        if st.session_state.get("fred_form") == "No":
+        if "fred_elig" not in st.session_state:
             st.session_state.fred_elig = "N/A"
-        elif st.session_state.get("fred_elig") == "N/A":
-            st.session_state.fred_elig = "No"
 
-    col1, col2 = st.columns(2)
+        def fred_sync_onsite():
+            if st.session_state.get("fred_onsite") == "No":
+                st.session_state.fred_site = "N/A"
+            elif st.session_state.get("fred_site") == "N/A":
+                st.session_state.fred_site = ""
 
-    with col1:
-        Current_Location = st.text_input(
-            "Current Location:",
-            key="fred_loc",
-        )
+        def fred_sync_former_cw():
+            if st.session_state.get("fred_form") == "No":
+                st.session_state.fred_elig = "N/A"
+            elif st.session_state.get("fred_elig") == "N/A":
+                st.session_state.fred_elig = "No"
 
-        Auth_US = st.selectbox(
-            "Do you currently possess unrestricted lawful authorization "
-            "to work in the U.S indefinitely?",
-            ["Yes", "No"],
-            index=0,
-            key="fred_auth",
-        )
+        col1, col2 = st.columns(2)
 
-        with st.container(border=True):
-            Available_Onsite = st.selectbox(
-                "Available to be onsite (Yes / No):",
+        with col1:
+            Current_Location = st.text_input(
+                "Current Location:",
+                key="fred_loc",
+            )
+
+            Auth_US = st.selectbox(
+                "Do you currently possess unrestricted lawful authorization "
+                "to work in the U.S indefinitely?",
                 ["Yes", "No"],
                 index=0,
-                key="fred_onsite",
-                on_change=fred_sync_onsite,
+                key="fred_auth",
             )
 
-            Site = st.text_input(
-                "If yes, at which locations:",
-                key="fred_site",
+            with st.container(border=True):
+                Available_Onsite = st.selectbox(
+                    "Available to be onsite (Yes / No):",
+                    ["Yes", "No"],
+                    index=0,
+                    key="fred_onsite",
+                    on_change=fred_sync_onsite,
+                )
+
+                Site = st.text_input(
+                    "If yes, at which locations:",
+                    key="fred_site",
+                )
+
+        with col2:
+            Interview = st.text_input(
+                "Interview Availability for next 7 days:",
+                key="fred_int",
             )
 
-    with col2:
-        Interview = st.text_input(
-            "Interview Availability for next 7 days:",
-            key="fred_int",
-        )
-
-        Sponsorship = st.selectbox(
-            "Will you now or in the future require sponsorship for an "
-            "immigration-related employment benefit?",
-            ["Yes", "No"],
-            index=1,
-            key="fred_spon",
-        )
-
-        with st.container(border=True):
-            Former_CW = st.selectbox(
-                "Former CW/Employee?",
+            Sponsorship = st.selectbox(
+                "Will you now or in the future require sponsorship for an "
+                "immigration-related employment benefit?",
                 ["Yes", "No"],
                 index=1,
-                key="fred_form",
-                on_change=fred_sync_former_cw,
+                key="fred_spon",
             )
 
-            Eligibility = st.selectbox(
-                "If Yes, Rehire Eligibility Check Completed?",
-                ["Yes", "No", "N/A"],
-                key="fred_elig",
-            )
+            with st.container(border=True):
+                Former_CW = st.selectbox(
+                    "Former CW/Employee?",
+                    ["Yes", "No"],
+                    index=1,
+                    key="fred_form",
+                    on_change=fred_sync_former_cw,
+                )
 
-    # ================================================================
-    # REQUISITION / JOB DESCRIPTION
-    # ================================================================
+                Eligibility = st.selectbox(
+                    "If Yes, Rehire Eligibility Check Completed?",
+                    ["Yes", "No", "N/A"],
+                    key="fred_elig",
+                )
 
-    st.header("📝 Freddie Mac Requisition")
+        # ================================================================
+        # REQUISITION / JOB DESCRIPTION
+        # ================================================================
 
-    # Freddie ONLY: private authenticated connection to the VNDLY/API
-    # Google Sheet. Fannie/Deloitte/other client sheet logic remains untouched.
-    SHEET_URL = (
-        "https://docs.google.com/spreadsheets/d/"
-        "1yMQmqYRl_wa6ynXZrORCMOFwHRPwC2GVFKCTGzMfAe4/"
-        "edit?gid=0"
-    )
+    with st.container(border=True):
+        st.subheader('2. Requisition details')
 
-    def load_freddie_reqs(url):
-        try:
-            conn = st.connection(
-                "gsheets",
-                type=GSheetsConnection,
-            )
-
-            df = conn.read(
-                spreadsheet=url,
-                worksheet="VNDLY Jobs",
-                ttl=600,
-            )
-
-            return df.fillna("")
-
-        except Exception as e:
-            st.error(
-                "❌ Unable to load the private Freddie Mac VNDLY sheet. "
-                f"{str(e)}"
-            )
-            return pd.DataFrame()
-
-    df_reqs = load_freddie_reqs(SHEET_URL)
-
-    options = ["None"]
-    req_mapping = {}
-
-    if not df_reqs.empty:
-        for idx, row in df_reqs.iterrows():
-            req_id = str(row.get("Job ID", "")).replace(".0", "").strip()
-            title = str(row.get("Job Title", "")).strip()
-            manager = str(row.get("Resource Manager", "")).strip()
-            status = str(row.get("Status", "")).strip()
-
-            # Freddie exception: MSP-only requisitions that were never distributed
-            # to Convergenz remain in the VNDLY tracker but must not appear in the
-            # Resume Formatter requisition dropdown. All other Freddie statuses stay visible.
-            if status.lower() in {"don't have", "dont have"}:
-                continue
-
-            if not req_id:
-                continue
-
-            desc = str(row.get("Official Job Description", ""))
-            notes = str(row.get("VNDLY / MSP Notes", ""))
-            transcript = str(row.get("Spotlight Call Transcript", ""))
-            internal_notes = str(row.get("Internal Notes", ""))
-
-            # Clean VNDLY-native dropdown: Job ID - Job Title - Resource Manager.
-            option_parts = [req_id, title, manager]
-            option_str = " - ".join(
-                [part.strip() for part in option_parts if part and part.strip()]
-            )
-
-            if option_str and option_str != "-":
-                options.append(option_str)
-
-                req_mapping[option_str] = {
-                    "job_id": req_id,
-                    "status": status,
-                    "job_title": title,
-                    "resource_manager": manager,
-                    "job_posted_date": str(row.get("Job Posted Date", "")),
-                    "distributed_to_convergenz": str(
-                        row.get("Distributed to Convergenz", "")
-                    ),
-                    "distribution_lag_hours": row.get(
-                        "Distribution Lag (Hours)",
-                        "",
-                    ),
-                    "distribution_timing": str(
-                        row.get("Distribution Timing", "")
-                    ),
-                    "open_positions": row.get("Open Positions", ""),
-                    "total_positions": row.get("Total Positions", ""),
-                    "pending_positions": row.get("Pending Positions", ""),
-                    "max_submissions_per_vendor": row.get(
-                        "Max Submissions / Vendor",
-                        "",
-                    ),
-                    "total_supplier_candidates": row.get(
-                        "Total Supplier Candidates",
-                        "",
-                    ),
-                    "min_suppliers_submitted": row.get(
-                        "Min Suppliers Submitted",
-                        "",
-                    ),
-                    "closed_date": str(row.get("Closed Date", "")),
-                    "reason_for_ending": str(row.get("Reason for Ending", "")),
-                    "organization_unit": str(
-                        row.get("Organization Unit", "")
-                    ),
-                    "cost_center": str(row.get("Cost Center", "")),
-                    "workday_cost_center": str(
-                        row.get("Workday Cost Center", "")
-                    ),
-                    "work_site_name": str(row.get("Work Site Name", "")),
-                    "city": str(row.get("City", "")),
-                    "state": str(row.get("State", "")),
-                    "start_date": str(row.get("Start Date", "")),
-                    "end_date": str(row.get("End Date", "")),
-                    "min_experience": row.get("Min Experience", ""),
-                    "max_experience": row.get("Max Experience", ""),
-                    "must_have_skills": str(row.get("Must Have Skills", "")),
-                    "nice_to_have_skills": str(
-                        row.get("Nice To Have Skills", "")
-                    ),
-                    "rate": row.get("Rate", ""),
-                    "max_bill_rate": row.get("Max Bill Rate", ""),
-                    "created_on": str(row.get("Created On", "")),
-                    "job_approved_date": str(
-                        row.get("Job Approved Date", "")
-                    ),
-                    "status_date": str(row.get("Status Date", "")),
-                    "job_category": str(row.get("Job Category", "")),
-                    "time_type": str(row.get("Time Type", "")),
-                    "single_sourced": str(row.get("Single Sourced", "")),
-                    "intake_call_completed": str(
-                        row.get("Intake Call Completed", "")
-                    ),
-                    "supplier_call_conducted": str(
-                        row.get("Supplier Call Conducted", "")
-                    ),
-                    "mnpi": str(row.get("MNPI", "")),
-                    "last_api_refresh": str(
-                        row.get("Last API Refresh", "")
-                    ),
-                    "desc": desc,
-                    "notes": notes,
-                    "transcript": transcript,
-                    "internal_notes": internal_notes,
-                }
-
-    if "fred_jd" not in st.session_state:
-        st.session_state.fred_jd = ""
-
-    if "fred_notes" not in st.session_state:
-        st.session_state.fred_notes = ""
-
-    if "fred_trans" not in st.session_state:
-        st.session_state.fred_trans = ""
-
-    if "fred_internal_notes" not in st.session_state:
-        st.session_state.fred_internal_notes = ""
-
-    def update_fred_jd_text():
-        selected = st.session_state.get(
-            "fred_req_selector",
-            "None",
+        # Freddie ONLY: private authenticated connection to the VNDLY/API
+        # Google Sheet. Fannie/Deloitte/other client sheet logic remains untouched.
+        SHEET_URL = (
+            "https://docs.google.com/spreadsheets/d/"
+            "1yMQmqYRl_wa6ynXZrORCMOFwHRPwC2GVFKCTGzMfAe4/"
+            "edit?gid=0"
         )
 
-        # Clear answers whenever the requisition changes so an answer
-        # from Job A can NEVER accidentally survive into Job B.
-        for key in list(st.session_state.keys()):
-            if key.startswith("fred_vetting_answer_"):
-                del st.session_state[key]
+        def load_freddie_reqs(url):
+            try:
+                conn = st.connection(
+                    "gsheets",
+                    type=GSheetsConnection,
+                )
 
-        if (
-            selected != "None"
-            and selected in req_mapping
-        ):
-            req = req_mapping[selected]
+                df = conn.read(
+                    spreadsheet=url,
+                    worksheet="VNDLY Jobs",
+                    ttl=600,
+                )
 
-            st.session_state.fred_jd = (
-                req.get("desc", "").strip()
-            )
+                return df.fillna("")
 
-            st.session_state.fred_notes = (
-                req.get("notes", "").strip()
-            )
+            except Exception as e:
+                st.error(
+                    "❌ Unable to load the private Freddie Mac VNDLY sheet. "
+                    f"{str(e)}"
+                )
+                return pd.DataFrame()
 
-            st.session_state.fred_trans = (
-                req.get("transcript", "").strip()
-            )
+        df_reqs = load_freddie_reqs(SHEET_URL)
 
-            st.session_state.fred_internal_notes = (
-                req.get("internal_notes", "").strip()
-            )
+        options = ["None"]
+        req_mapping = {}
 
-        else:
+        if not df_reqs.empty:
+            for idx, row in df_reqs.iterrows():
+                req_id = str(row.get("Job ID", "")).replace(".0", "").strip()
+                title = str(row.get("Job Title", "")).strip()
+                manager = str(row.get("Resource Manager", "")).strip()
+                status = str(row.get("Status", "")).strip()
+
+                # Freddie exception: MSP-only requisitions that were never distributed
+                # to Convergenz remain in the VNDLY tracker but must not appear in the
+                # Resume Formatter requisition dropdown. All other Freddie statuses stay visible.
+                if status.lower() in {"don't have", "dont have"}:
+                    continue
+
+                if not req_id:
+                    continue
+
+                desc = str(row.get("Official Job Description", ""))
+                notes = str(row.get("VNDLY / MSP Notes", ""))
+                transcript = str(row.get("Spotlight Call Transcript", ""))
+                internal_notes = str(row.get("Internal Notes", ""))
+
+                # Clean VNDLY-native dropdown: Job ID - Job Title - Resource Manager.
+                option_parts = [req_id, title, manager]
+                option_str = " - ".join(
+                    [part.strip() for part in option_parts if part and part.strip()]
+                )
+
+                if option_str and option_str != "-":
+                    options.append(option_str)
+
+                    req_mapping[option_str] = {
+                        "job_id": req_id,
+                        "status": status,
+                        "job_title": title,
+                        "resource_manager": manager,
+                        "job_posted_date": str(row.get("Job Posted Date", "")),
+                        "distributed_to_convergenz": str(
+                            row.get("Distributed to Convergenz", "")
+                        ),
+                        "distribution_lag_hours": row.get(
+                            "Distribution Lag (Hours)",
+                            "",
+                        ),
+                        "distribution_timing": str(
+                            row.get("Distribution Timing", "")
+                        ),
+                        "open_positions": row.get("Open Positions", ""),
+                        "total_positions": row.get("Total Positions", ""),
+                        "pending_positions": row.get("Pending Positions", ""),
+                        "max_submissions_per_vendor": row.get(
+                            "Max Submissions / Vendor",
+                            "",
+                        ),
+                        "total_supplier_candidates": row.get(
+                            "Total Supplier Candidates",
+                            "",
+                        ),
+                        "min_suppliers_submitted": row.get(
+                            "Min Suppliers Submitted",
+                            "",
+                        ),
+                        "closed_date": str(row.get("Closed Date", "")),
+                        "reason_for_ending": str(row.get("Reason for Ending", "")),
+                        "organization_unit": str(
+                            row.get("Organization Unit", "")
+                        ),
+                        "cost_center": str(row.get("Cost Center", "")),
+                        "workday_cost_center": str(
+                            row.get("Workday Cost Center", "")
+                        ),
+                        "work_site_name": str(row.get("Work Site Name", "")),
+                        "city": str(row.get("City", "")),
+                        "state": str(row.get("State", "")),
+                        "start_date": str(row.get("Start Date", "")),
+                        "end_date": str(row.get("End Date", "")),
+                        "min_experience": row.get("Min Experience", ""),
+                        "max_experience": row.get("Max Experience", ""),
+                        "must_have_skills": str(row.get("Must Have Skills", "")),
+                        "nice_to_have_skills": str(
+                            row.get("Nice To Have Skills", "")
+                        ),
+                        "rate": row.get("Rate", ""),
+                        "max_bill_rate": row.get("Max Bill Rate", ""),
+                        "created_on": str(row.get("Created On", "")),
+                        "job_approved_date": str(
+                            row.get("Job Approved Date", "")
+                        ),
+                        "status_date": str(row.get("Status Date", "")),
+                        "job_category": str(row.get("Job Category", "")),
+                        "time_type": str(row.get("Time Type", "")),
+                        "single_sourced": str(row.get("Single Sourced", "")),
+                        "intake_call_completed": str(
+                            row.get("Intake Call Completed", "")
+                        ),
+                        "supplier_call_conducted": str(
+                            row.get("Supplier Call Conducted", "")
+                        ),
+                        "mnpi": str(row.get("MNPI", "")),
+                        "last_api_refresh": str(
+                            row.get("Last API Refresh", "")
+                        ),
+                        "desc": desc,
+                        "notes": notes,
+                        "transcript": transcript,
+                        "internal_notes": internal_notes,
+                    }
+
+        if "fred_jd" not in st.session_state:
             st.session_state.fred_jd = ""
+
+        if "fred_notes" not in st.session_state:
             st.session_state.fred_notes = ""
+
+        if "fred_trans" not in st.session_state:
             st.session_state.fred_trans = ""
+
+        if "fred_internal_notes" not in st.session_state:
             st.session_state.fred_internal_notes = ""
 
-    selected_req = st.selectbox(
-        "🔍 Select a Freddie Mac Requisition (Type to search):",
-        options=options,
-        key="fred_req_selector",
-        on_change=update_fred_jd_text,
-    )
-
-    selected_vndly_context = (
-        req_mapping.get(selected_req, {})
-        if selected_req != "None"
-        else {}
-    )
-
-    # Operational VNDLY metadata is useful to the recruiter, but most of it
-    # should not become candidate claims. Keep it in a collapsed snapshot.
-    if selected_vndly_context:
-        with st.expander(
-            "📊 VNDLY Requisition Snapshot",
-            expanded=False,
-        ):
-            snapshot_lines = []
-
-            def add_snapshot(label, value):
-                value = str(value or "").strip()
-                if value:
-                    snapshot_lines.append(f"**{label}:** {value}")
-
-            add_snapshot("Job ID", selected_vndly_context.get("job_id"))
-            add_snapshot("Status", selected_vndly_context.get("status"))
-            add_snapshot("Job Title", selected_vndly_context.get("job_title"))
-            add_snapshot(
-                "Resource Manager",
-                selected_vndly_context.get("resource_manager"),
+        def update_fred_jd_text():
+            selected = st.session_state.get(
+                "fred_req_selector",
+                "None",
             )
-            add_snapshot(
-                "Organization Unit",
-                selected_vndly_context.get("organization_unit"),
-            )
-            add_snapshot(
-                "Cost Center",
-                selected_vndly_context.get("cost_center"),
-            )
-            add_snapshot(
-                "Work Site",
-                selected_vndly_context.get("work_site_name"),
-            )
-            add_snapshot(
-                "Location",
-                ", ".join(
-                    [
-                        value
-                        for value in [
-                            str(selected_vndly_context.get("city", "")).strip(),
-                            str(selected_vndly_context.get("state", "")).strip(),
+
+            # Clear answers whenever the requisition changes so an answer
+            # from Job A can NEVER accidentally survive into Job B.
+            for key in list(st.session_state.keys()):
+                if key.startswith("fred_vetting_answer_"):
+                    del st.session_state[key]
+
+            if (
+                selected != "None"
+                and selected in req_mapping
+            ):
+                req = req_mapping[selected]
+
+                st.session_state.fred_jd = (
+                    req.get("desc", "").strip()
+                )
+
+                st.session_state.fred_notes = (
+                    req.get("notes", "").strip()
+                )
+
+                st.session_state.fred_trans = (
+                    req.get("transcript", "").strip()
+                )
+
+                st.session_state.fred_internal_notes = (
+                    req.get("internal_notes", "").strip()
+                )
+
+            else:
+                st.session_state.fred_jd = ""
+                st.session_state.fred_notes = ""
+                st.session_state.fred_trans = ""
+                st.session_state.fred_internal_notes = ""
+
+        _ui89_requisition_help('job description, MSP notes, transcript and internal notes')
+        selected_req = st.selectbox(
+            "🔍 Select a Freddie Mac Requisition (Type to search):",
+            options=options,
+            key="fred_req_selector",
+            on_change=update_fred_jd_text,
+        )
+        _ui89_requisition_status(selected_req, req_mapping)
+
+        selected_vndly_context = (
+            req_mapping.get(selected_req, {})
+            if selected_req != "None"
+            else {}
+        )
+
+        # Operational VNDLY metadata is useful to the recruiter, but most of it
+        # should not become candidate claims. Keep it in a collapsed snapshot.
+        if selected_vndly_context:
+            with st.expander(
+                "📊 VNDLY Requisition Snapshot",
+                expanded=False,
+            ):
+                snapshot_lines = []
+
+                def add_snapshot(label, value):
+                    value = str(value or "").strip()
+                    if value:
+                        snapshot_lines.append(f"**{label}:** {value}")
+
+                add_snapshot("Job ID", selected_vndly_context.get("job_id"))
+                add_snapshot("Status", selected_vndly_context.get("status"))
+                add_snapshot("Job Title", selected_vndly_context.get("job_title"))
+                add_snapshot(
+                    "Resource Manager",
+                    selected_vndly_context.get("resource_manager"),
+                )
+                add_snapshot(
+                    "Organization Unit",
+                    selected_vndly_context.get("organization_unit"),
+                )
+                add_snapshot(
+                    "Cost Center",
+                    selected_vndly_context.get("cost_center"),
+                )
+                add_snapshot(
+                    "Work Site",
+                    selected_vndly_context.get("work_site_name"),
+                )
+                add_snapshot(
+                    "Location",
+                    ", ".join(
+                        [
+                            value
+                            for value in [
+                                str(selected_vndly_context.get("city", "")).strip(),
+                                str(selected_vndly_context.get("state", "")).strip(),
+                            ]
+                            if value
                         ]
-                        if value
-                    ]
-                ),
-            )
-            add_snapshot(
-                "Positions",
-                (
-                    f"{selected_vndly_context.get('open_positions', '')} open / "
-                    f"{selected_vndly_context.get('total_positions', '')} total"
-                ).strip(),
-            )
-            add_snapshot(
-                "Max Submissions / Vendor",
-                selected_vndly_context.get("max_submissions_per_vendor"),
-            )
-            add_snapshot(
-                "Total Supplier Candidates",
-                selected_vndly_context.get("total_supplier_candidates"),
-            )
-            add_snapshot(
-                "Distributed to Convergenz",
-                selected_vndly_context.get("distributed_to_convergenz"),
-            )
-            add_snapshot(
-                "End Date",
-                selected_vndly_context.get("end_date"),
-            )
-            add_snapshot(
-                "Max Bill Rate",
-                selected_vndly_context.get("max_bill_rate"),
+                    ),
+                )
+                add_snapshot(
+                    "Positions",
+                    (
+                        f"{selected_vndly_context.get('open_positions', '')} open / "
+                        f"{selected_vndly_context.get('total_positions', '')} total"
+                    ).strip(),
+                )
+                add_snapshot(
+                    "Max Submissions / Vendor",
+                    selected_vndly_context.get("max_submissions_per_vendor"),
+                )
+                add_snapshot(
+                    "Total Supplier Candidates",
+                    selected_vndly_context.get("total_supplier_candidates"),
+                )
+                add_snapshot(
+                    "Distributed to supplier",
+                    selected_vndly_context.get("distributed_to_convergenz"),
+                )
+                add_snapshot(
+                    "End Date",
+                    selected_vndly_context.get("end_date"),
+                )
+                add_snapshot(
+                    "Max Bill Rate",
+                    selected_vndly_context.get("max_bill_rate"),
+                )
+
+                if snapshot_lines:
+                    st.markdown("\n\n".join(snapshot_lines))
+
+        st.caption("Job description: " + _ui89_field_status('fred_jd', selected_req, req_mapping, 'desc'))
+        Job_Description = st.text_area(
+            "1. Official VNDLY Job Description:",
+            height=150,
+            key="fred_jd",
+        )
+
+        st.caption('VNDLY / MSP notes' + ": " + _ui89_field_status('fred_notes', selected_req, req_mapping, 'notes'))
+        with st.expander('VNDLY / MSP notes', expanded=False):
+            MSP_Notes = st.text_area(
+                "2. VNDLY / MSP Notes (Optional):",
+                height=120,
+                key="fred_notes",
             )
 
-            if snapshot_lines:
-                st.markdown("\n\n".join(snapshot_lines))
+        st.caption('Spotlight call transcript' + ": " + _ui89_field_status('fred_trans', selected_req, req_mapping, 'transcript'))
+        with st.expander('Spotlight call transcript', expanded=False):
+            Call_Transcript = st.text_area(
+                "3. Spotlight Call Transcript "
+                "(Optional - Hiring Manager Priority):",
+                height=120,
+                key="fred_trans",
+            )
 
-    Job_Description = st.text_area(
-        "1. Official VNDLY Job Description:",
-        height=150,
-        key="fred_jd",
-    )
+        # Internal Notes remain recruiter context. They are visible/editable so the
+        # recruiter knows exactly what context is being supplied to the analyzer.
+        st.caption('Internal recruiting notes' + ": " + _ui89_field_status('fred_internal_notes', selected_req, req_mapping, 'internal_notes'))
+        with st.expander('Internal recruiting notes', expanded=False):
+            Internal_Notes = st.text_area(
+                "4. Internal Notes (Optional - Recruiter Context):",
+                height=80,
+                key="fred_internal_notes",
+            )
 
-    MSP_Notes = st.text_area(
-        "2. VNDLY / MSP Notes (Optional):",
-        height=120,
-        key="fred_notes",
-    )
-
-    Call_Transcript = st.text_area(
-        "3. Spotlight Call Transcript "
-        "(Optional - Hiring Manager Priority):",
-        height=120,
-        key="fred_trans",
-    )
-
-    # Internal Notes remain recruiter context. They are visible/editable so the
-    # recruiter knows exactly what context is being supplied to the analyzer.
-    Internal_Notes = st.text_area(
-        "4. Internal Notes (Optional - Recruiter Context):",
-        height=80,
-        key="fred_internal_notes",
-    )
-
-    # Use the currently displayed Internal Notes value in the analysis context,
-    # allowing a recruiter to add/adjust context without editing the source sheet.
-    selected_vndly_context = dict(selected_vndly_context)
-    selected_vndly_context["internal_notes"] = Internal_Notes
+        # Use the currently displayed Internal Notes value in the analysis context,
+        # allowing a recruiter to add/adjust context without editing the source sheet.
+        selected_vndly_context = dict(selected_vndly_context)
+        selected_vndly_context["internal_notes"] = Internal_Notes
 
     # ================================================================
     # STRUCTURED REQUISITION ANALYSIS
@@ -19206,127 +19312,133 @@ def freddie_mac_app():
     # DYNAMIC OFFICIAL SUPPLIER VETTING QUESTIONS
     # ================================================================
 
-    st.header("🎤 Supplier Vetting Questions")
+    with st.container(border=True):
+        st.subheader("3. Supplier vetting questions")
 
-    vetting_questions = req_analysis.get(
-        "supplier_vetting_questions",
-        [],
-    )
-
-    vetting_answers = []
-    vetting_required_flags = []
-
-    if analysis_error:
-        st.warning(
-            "Vetting questions cannot be safely determined until "
-            "the requisition analysis succeeds."
+        vetting_questions = req_analysis.get(
+            "supplier_vetting_questions",
+            [],
         )
 
-    elif not Job_Description.strip():
-        st.info(
-            "Select a Freddie Mac requisition above. "
-            "Any official supplier vetting questions will appear here "
-            "automatically."
-        )
+        vetting_answers = []
+        vetting_required_flags = []
 
-    elif not vetting_questions:
-        st.success(
-            "✅ No official Supplier Vetting Questions were identified "
-            "for this requisition."
-        )
-
-    else:
-        st.caption(
-            "Questions below were extracted from Freddie Mac's VNDLY "
-            "requisition. Enter the candidate's direct responses. "
-            "The question wording is intentionally read-only."
-        )
-
-        safe_req_key = re.sub(
-            r"[^A-Za-z0-9_\-]+",
-            "_",
-            selected_req or "manual"
-        )
-        
-        for idx, question in enumerate(
-            vetting_questions,
-            start=1,
-        ):
-            response_required = fred_vetting_response_required(question)
-            vetting_required_flags.append(response_required)
-
-            if response_required:
-                st.markdown(
-                    f"**{idx}. {question}**"
-                )
-                response_label = f"Candidate Response {idx}"
-                response_placeholder = (
-                    "Paste the candidate's direct response here..."
-                )
-            else:
-                st.markdown(
-                    f"**{idx}. {question}**  \n"
-                    "*Optional - Freddie/MSP does not require a response.*"
-                )
-                response_label = f"Candidate Response {idx} (Optional)"
-                response_placeholder = (
-                    "Optional - leave blank if nothing is being submitted."
-                )
-
-            answer = st.text_area(
-                response_label,
-                height=100,
-                key=f"fred_vetting_answer_{safe_req_key}_{idx}",
-                placeholder=response_placeholder,
+        if analysis_error:
+            st.warning(
+                "Vetting questions cannot be safely determined until "
+                "the requisition analysis succeeds."
             )
 
-            vetting_answers.append(answer)
+        elif not Job_Description.strip():
+            st.info(
+                "Select a requisition or paste the job description above. "
+                "Any official supplier vetting questions will appear here "
+                "automatically."
+            )
 
-    # ================================================================
-    # OPTIONAL CANDIDATE-CONFIRMED FOLLOW-UP DETAILS
-    # ================================================================
+        elif not vetting_questions:
+            st.success(
+                "✅ No official Supplier Vetting Questions were identified "
+                "for this requisition."
+            )
 
-    st.header("✅ Candidate-Confirmed Clarifications (Optional)")
-    st.caption(
-        "Paste direct candidate follow-up answers or recruiter-verified candidate facts "
-        "that are not already clear on the resume. Examples: executive reporting scope, "
-        "portfolio size, older tool experience, leadership audience, or other factual "
-        "clarifications. These are treated as secondary candidate evidence, never as role/JD evidence."
-    )
-    Candidate_Clarifications_Raw = st.text_area(
-        "Candidate-Confirmed Follow-Up Answers / Clarifications:",
-        height=140,
-        key="fred_candidate_clarifications",
-        placeholder="Optional. Paste direct candidate responses or verified screening notes here...",
-    )
-    Candidate_Clarifications = fred_clean_candidate_clarifications(
-        Candidate_Clarifications_Raw
-    )
+        else:
+            st.caption(
+                "Questions below were extracted from Freddie Mac's VNDLY "
+                "requisition. Enter the candidate's direct responses. "
+                "The question wording is intentionally read-only."
+            )
 
-    # ================================================================
-    # FILE UPLOAD
-    # ================================================================
+            safe_req_key = re.sub(
+                r"[^A-Za-z0-9_\-]+",
+                "_",
+                selected_req or "manual"
+            )
+        
+            for idx, question in enumerate(
+                vetting_questions,
+                start=1,
+            ):
+                response_required = fred_vetting_response_required(question)
+                vetting_required_flags.append(response_required)
 
-    Reorder_Freddie_Bullets = st.checkbox(
-        "Prioritize role-relevant work-history bullets (Freddie Mac only)",
-        value=False, key="fred_reorder_verified_bullets",
-        help="Optional: rank only unambiguously matched contiguous source list items; never rewrite any paragraph or move it across a subsection or role."
-    )
-    st.header("📂 File Uploads")
+                if response_required:
+                    st.markdown(
+                        f"**{idx}. {question}**"
+                    )
+                    response_label = f"Candidate Response {idx}"
+                    response_placeholder = (
+                        "Paste the candidate's direct response here..."
+                    )
+                else:
+                    st.markdown(
+                        f"**{idx}. {question}**  \n"
+                        "*Optional - Freddie/MSP does not require a response.*"
+                    )
+                    response_label = f"Candidate Response {idx} (Optional)"
+                    response_placeholder = (
+                        "Optional - leave blank if nothing is being submitted."
+                    )
 
-    resume_file = st.file_uploader(
-        "📤 Upload the candidate's resume...",
-        type=["pdf", "docx", "doc"],
-        key="fred_res",
-    )
+                answer = st.text_area(
+                    response_label,
+                    height=100,
+                    key=f"fred_vetting_answer_{safe_req_key}_{idx}",
+                    placeholder=response_placeholder,
+                )
 
-    # ================================================================
-    # GENERATE SUBMISSION
-    # ================================================================
+                vetting_answers.append(answer)
+
+        # ================================================================
+        # OPTIONAL CANDIDATE-CONFIRMED FOLLOW-UP DETAILS
+        # ================================================================
+
+    with st.container(border=True):
+        st.subheader("4. Candidate-confirmed clarifications")
+        st.caption(_ui89_field_status("fred_candidate_clarifications"))
+        with st.expander("Candidate follow-up answers (optional)", expanded=False):
+            st.caption(
+                "Paste direct candidate follow-up answers or recruiter-verified candidate facts "
+                "that are not already clear on the resume. Examples: executive reporting scope, "
+                "portfolio size, older tool experience, leadership audience, or other factual "
+                "clarifications. These are treated as secondary candidate evidence, never as role/JD evidence."
+            )
+            Candidate_Clarifications_Raw = st.text_area(
+                "Candidate-Confirmed Follow-Up Answers / Clarifications:",
+                height=140,
+                key="fred_candidate_clarifications",
+                placeholder="Optional. Paste direct candidate responses or verified screening notes here...",
+            )
+            Candidate_Clarifications = fred_clean_candidate_clarifications(
+                Candidate_Clarifications_Raw
+            )
+
+            # ================================================================
+            # FILE UPLOAD
+            # ================================================================
+
+    with st.container(border=True):
+        st.subheader('5. Original resume')
+        Reorder_Freddie_Bullets = st.checkbox(
+            "Prioritize role-relevant work-history bullets (Freddie Mac only)",
+            value=False, key="fred_reorder_verified_bullets",
+            help="Optional: rank only unambiguously matched contiguous source list items; never rewrite any paragraph or move it across a subsection or role."
+        )
+        _ui89_upload_hint()
+
+        resume_file = st.file_uploader(
+            "📤 Upload the candidate's resume...",
+            type=["pdf", "docx", "doc"],
+            key="fred_res",
+        )
+
+        # ================================================================
+        # GENERATE SUBMISSION
+        # ================================================================
 
     if st.button(
         "🚀 Generate Freddie Mac Submission",
-        type="primary",
+        type="primary", use_container_width=True,
     ):
 
         # ------------------------------------------------------------
@@ -21295,65 +21407,67 @@ FULL ORIGINAL RESUME
                         f"Package error: {vndly_package_error}"
                     )
 
-                st.markdown("**VNDLY Comments**")
-                if vndly_package.get("vndly_summary", ""):
-                    st.code(
-                        vndly_package.get("vndly_summary", ""),
-                        language=None,
-                    )
-                else:
-                    st.warning("VNDLY Comments unavailable or withheld for manual review. Do not submit without reviewing.")
-                if vndly_package.get("internal_qualification_review"):
-                    with st.expander("Internal qualification review (not for VNDLY Comments)"):
-                        for concern in vndly_package["internal_qualification_review"]:
-                            if str(concern).strip():
-                                st.write(concern)
+                with st.container(border=True):
+                    st.markdown("**VNDLY Comments**")
+                    if vndly_package.get("vndly_summary", ""):
+                        st.code(
+                            vndly_package.get("vndly_summary", ""),
+                            language=None,
+                        )
+                    else:
+                        st.warning("VNDLY Comments unavailable or withheld for manual review. Do not submit without reviewing.")
+                    if vndly_package.get("internal_qualification_review"):
+                        with st.expander("Internal qualification review (not for VNDLY Comments)"):
+                            for concern in vndly_package["internal_qualification_review"]:
+                                if str(concern).strip():
+                                    st.write(concern)
 
                 ranked_vndly_skills = vndly_package.get(
                     "final_recommended_vndly_skills",
                     [],
                 ) or []
 
-                st.markdown("**Recommended VNDLY Skills**")
-                st.caption(
-                    "Ranked from highest to lowest submission value. Select every skill below "
-                    "that is available in VNDLY. There is no artificial eight-skill cap; the "
-                    "tool stops when additional skills would add noise rather than shortlist value."
-                )
-
-                source_labels = {
-                    "exact_structured_must": "Exact Structured Must",
-                    "exact_structured_nice": "Exact Structured Nice",
-                    "required_job_intelligence": "Required",
-                    "manager_priority": "Manager Priority",
-                    "preferred_job_intelligence": "Preferred",
-                    "jd_supported_coverage": "JD Coverage",
-                    "additional_high_value": "Additional",
-                }
-
-                if ranked_vndly_skills:
-                    for index, item in enumerate(
-                        ranked_vndly_skills,
-                        start=1,
-                    ):
-                        skill_name = str(
-                            item.get("skill_name", "") or ""
-                        ).strip()
-                        category = str(
-                            item.get("source_category", "") or ""
-                        ).strip().lower()
-                        label = source_labels.get(
-                            category,
-                            "Recommended",
-                        )
-                        st.markdown(
-                            f"{index}. `{skill_name}` - {label}"
-                        )
-                else:
+                with st.container(border=True):
+                    st.markdown("**Recommended VNDLY Skills**")
                     st.caption(
-                        "No VNDLY catalogue skills were supported strongly enough "
-                        "to recommend."
+                        "Ranked from highest to lowest submission value. Select every skill below "
+                        "that is available in VNDLY. There is no artificial eight-skill cap; the "
+                        "tool stops when additional skills would add noise rather than shortlist value."
                     )
+
+                    source_labels = {
+                        "exact_structured_must": "Exact Structured Must",
+                        "exact_structured_nice": "Exact Structured Nice",
+                        "required_job_intelligence": "Required",
+                        "manager_priority": "Manager Priority",
+                        "preferred_job_intelligence": "Preferred",
+                        "jd_supported_coverage": "JD Coverage",
+                        "additional_high_value": "Additional",
+                    }
+
+                    if ranked_vndly_skills:
+                        for index, item in enumerate(
+                            ranked_vndly_skills,
+                            start=1,
+                        ):
+                            skill_name = str(
+                                item.get("skill_name", "") or ""
+                            ).strip()
+                            category = str(
+                                item.get("source_category", "") or ""
+                            ).strip().lower()
+                            label = source_labels.get(
+                                category,
+                                "Recommended",
+                            )
+                            st.markdown(
+                                f"{index}. `{skill_name}` - {label}"
+                            )
+                    else:
+                        st.caption(
+                            "No VNDLY catalogue skills were supported strongly enough "
+                            "to recommend."
+                        )
 
                 # ====================================================
                 # AUTOMATIC FREDDIE SUBMISSION EMAIL
@@ -21417,16 +21531,18 @@ FULL ORIGINAL RESUME
                     out_file,
                     "rb",
                 ) as file:
-                    st.download_button(
-                        label="⬇️ Download Generated Document",
-                        data=file,
-                        file_name=out_file,
-                        mime=(
-                            "application/vnd.openxmlformats-"
-                            "officedocument.wordprocessingml.document"
-                        ),
-                        type="primary",
-                    )
+                    with st.container(border=True):
+                        _ui89_result_heading()
+                        st.download_button(
+                            label="⬇️ Download Generated Document",
+                            data=file,
+                            file_name=out_file,
+                            mime=(
+                                "application/vnd.openxmlformats-"
+                                "officedocument.wordprocessingml.document"
+                            ),
+                            type="primary", use_container_width=True,
+                        )
 
                 if vndly_package_error or not vndly_package.get("vndly_summary"):
                     st.warning("Resume generated. VNDLY Comments require manual review before submission.")
@@ -21460,63 +21576,70 @@ FULL ORIGINAL RESUME
 # ====================================================================
 def peraton_app():
     TEMPLATE_FILENAME = "Peraton_Template.docx"
-    st.title("Peraton Precision Extractor")
+    st.subheader('Peraton Submission')
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("peraton")
 
-    st.header("📋 Candidate Information")
-    per_name_col1, per_name_col2 = st.columns(2)
-    with per_name_col1:
-        Candidate_First_Name = st.text_input(
-            "Candidate First Name (as it should appear on the Peraton submission)",
-            key="per_first_name",
-        )
-    with per_name_col2:
-        Candidate_Last_Name = st.text_input(
-            "Candidate Last Name (as it should appear on the Peraton submission)",
-            key="per_last_name",
-        )
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
+        per_name_col1, per_name_col2 = st.columns(2)
+        with per_name_col1:
+            Candidate_First_Name = st.text_input(
+                "Candidate First Name (as it should appear on the Peraton submission)",
+                key="per_first_name",
+            )
+        with per_name_col2:
+            Candidate_Last_Name = st.text_input(
+                "Candidate Last Name (as it should appear on the Peraton submission)",
+                key="per_last_name",
+            )
 
-    st.header("🎤 Supplier Technical Interview Results")
+    with st.container(border=True):
+        st.subheader("2. Supplier technical interview")
+        _ui89_qa_status('per')
+        with st.expander("Questions and answers (up to five)", expanded=False):
     
-    # Row 1
-    row1_c1, row1_c2 = st.columns(2)
-    Question_1 = row1_c1.text_input("Question 1", key="per_q1")
-    Answer_1 = row1_c2.text_area("Answer 1", height=68, key="per_a1")
+            # Row 1
+            row1_c1, row1_c2 = st.columns(2)
+            Question_1 = row1_c1.text_input("Question 1", key="per_q1")
+            Answer_1 = row1_c2.text_area("Answer 1", height=68, key="per_a1")
 
-    # Row 2
-    row2_c1, row2_c2 = st.columns(2)
-    Question_2 = row2_c1.text_input("Question 2", key="per_q2")
-    Answer_2 = row2_c2.text_area("Answer 2", height=68, key="per_a2")
+            # Row 2
+            row2_c1, row2_c2 = st.columns(2)
+            Question_2 = row2_c1.text_input("Question 2", key="per_q2")
+            Answer_2 = row2_c2.text_area("Answer 2", height=68, key="per_a2")
 
-    # Row 3
-    row3_c1, row3_c2 = st.columns(2)
-    Question_3 = row3_c1.text_input("Question 3", key="per_q3")
-    Answer_3 = row3_c2.text_area("Answer 3", height=68, key="per_a3")
+            # Row 3
+            row3_c1, row3_c2 = st.columns(2)
+            Question_3 = row3_c1.text_input("Question 3", key="per_q3")
+            Answer_3 = row3_c2.text_area("Answer 3", height=68, key="per_a3")
 
-    # Row 4
-    row4_c1, row4_c2 = st.columns(2)
-    Question_4 = row4_c1.text_input("Question 4", key="per_q4")
-    Answer_4 = row4_c2.text_area("Answer 4", height=68, key="per_a4")
+            # Row 4
+            row4_c1, row4_c2 = st.columns(2)
+            Question_4 = row4_c1.text_input("Question 4", key="per_q4")
+            Answer_4 = row4_c2.text_area("Answer 4", height=68, key="per_a4")
 
-    # Row 5
-    row5_c1, row5_c2 = st.columns(2)
-    Question_5 = row5_c1.text_input("Question 5", key="per_q5")
-    Answer_5 = row5_c2.text_area("Answer 5", height=68, key="per_a5")
+            # Row 5
+            row5_c1, row5_c2 = st.columns(2)
+            Question_5 = row5_c1.text_input("Question 5", key="per_q5")
+            Answer_5 = row5_c2.text_area("Answer 5", height=68, key="per_a5")
 
-    st.header("📝 Job Description & Notes")
-    selected_per_req, per_req_mapping = render_bullhorn_formatter_job_selector(
-        "Peraton", "per_req_selector", "per_jd",
-        "🔍 Select a Peraton Requisition (Type to search):",
-    )
-    Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="per_jd")
+    with st.container(border=True):
+        st.subheader('3. Requisition details')
+        selected_per_req, per_req_mapping = render_bullhorn_formatter_job_selector(
+            "Peraton", "per_req_selector", "per_jd",
+            "🔍 Select a Peraton Requisition (Type to search):",
+        )
+        Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="per_jd")
 
-    st.header("📂 File Uploads")
-    resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="per_res")
+    with st.container(border=True):
+        st.subheader('4. Original resume')
+        _ui89_upload_hint()
+        resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="per_res")
 
-    if st.button("🚀 Generate Peraton Submission", type="primary"):
+    if st.button("🚀 Generate Peraton Submission", type="primary", use_container_width=True):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_First_Name.strip() or not Candidate_Last_Name.strip():
@@ -21792,13 +21915,15 @@ def peraton_app():
                     )
                     
                     with open(out_file, "rb") as file:
-                        btn = st.download_button(
-                            label="⬇️ Download Generated Document",
-                            data=file,
-                            file_name=out_file,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary"
-                        )
+                        with st.container(border=True):
+                            _ui89_result_heading()
+                            btn = st.download_button(
+                                label="⬇️ Download Generated Document",
+                                data=file,
+                                file_name=out_file,
+                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                type="primary", use_container_width=True
+                            )
                     
                     st.success(f"✅ Success! Document is ready for download.")
 
@@ -22007,90 +22132,97 @@ Return JSON only:
 # ====================================================================
 def capital_one_app():
     TEMPLATE_FILENAME = "CapitalOne_Template.docx"
-    st.title("Capital One Precision Extractor")
+    st.subheader('Capital One Submission')
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("capital_one")
 
-    st.header("📋 Candidate Information")
-    Candidate_Name = st.text_input(
-        "Candidate Name (as it should appear on the Capital One submission)",
-        key="co_name",
-    )
-    col1, col2 = st.columns(2)
-    with col1:
-        Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="co_loc")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
+        Candidate_Name = st.text_input(
+            "Candidate Name (as it should appear on the Capital One submission)",
+            key="co_name",
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="co_loc")
         
-        # --- NEW REMOTE/HYBRID LOGIC ---
-        Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="co_rem")
-        co_location_name = ""
-        if Remote_or_Onsite == "Onsite/Hybrid":
-            co_location_name = st.text_input("Location Name (e.g., HQ2)", key="co_loc_name")
+            # --- NEW REMOTE/HYBRID LOGIC ---
+            Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="co_rem")
+            co_location_name = ""
+            if Remote_or_Onsite == "Onsite/Hybrid":
+                co_location_name = st.text_input("Location Name (e.g., HQ2)", key="co_loc_name")
             
-        # --- NEW START DATE LOGIC ---
-        co_start = st.text_input("Availability to Start", key="co_start")
+            # --- NEW START DATE LOGIC ---
+            co_start = st.text_input("Availability to Start", key="co_start")
 
-    with col2:
-        # --- NEW FORMER EMPLOYEE LOGIC ---
-        Former_CO = st.selectbox("Former Capital One", ["Y", "N"], index=1, key="co_form")
-        co_mgr = ""
-        co_dates = ""
+        with col2:
+            # --- NEW FORMER EMPLOYEE LOGIC ---
+            Former_CO = st.selectbox("Former Capital One", ["Y", "N"], index=1, key="co_form")
+            co_mgr = ""
+            co_dates = ""
+            if Former_CO == "Y":
+                co_mgr = st.text_input("Manager Name", key="co_mgr")
+                co_dates = st.text_input("Dates Worked", key="co_dates")
+            
+            LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="co_link")
+
+        # Mapping logic variables based on above inputs
+        if Remote_or_Onsite == "Onsite/Hybrid" and co_location_name.strip():
+            remote_val = f"Onsite/Hybrid - {co_location_name.strip()}"
+        else:
+            remote_val = Remote_or_Onsite
+        
         if Former_CO == "Y":
-            co_mgr = st.text_input("Manager Name", key="co_mgr")
-            co_dates = st.text_input("Dates Worked", key="co_dates")
-            
-        LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="co_link")
+            former_co_val = f"Y - {co_mgr.strip()}, {co_dates.strip()}"
+        else:
+            former_co_val = "N"
 
-    # Mapping logic variables based on above inputs
-    if Remote_or_Onsite == "Onsite/Hybrid" and co_location_name.strip():
-        remote_val = f"Onsite/Hybrid - {co_location_name.strip()}"
-    else:
-        remote_val = Remote_or_Onsite
-        
-    if Former_CO == "Y":
-        former_co_val = f"Y - {co_mgr.strip()}, {co_dates.strip()}"
-    else:
-        former_co_val = "N"
-
-    st.header("🎤 Supplier Technical Interview Results")
+    with st.container(border=True):
+        st.subheader("2. Supplier technical interview")
+        _ui89_qa_status('co')
+        with st.expander("Questions and answers (up to five)", expanded=False):
     
-    # Row 1
-    row1_c1, row1_c2 = st.columns(2)
-    Question_1 = row1_c1.text_input("Question 1", key="co_q1")
-    Answer_1 = row1_c2.text_area("Answer 1", height=68, key="co_a1")
+            # Row 1
+            row1_c1, row1_c2 = st.columns(2)
+            Question_1 = row1_c1.text_input("Question 1", key="co_q1")
+            Answer_1 = row1_c2.text_area("Answer 1", height=68, key="co_a1")
 
-    # Row 2
-    row2_c1, row2_c2 = st.columns(2)
-    Question_2 = row2_c1.text_input("Question 2", key="co_q2")
-    Answer_2 = row2_c2.text_area("Answer 2", height=68, key="co_a2")
+            # Row 2
+            row2_c1, row2_c2 = st.columns(2)
+            Question_2 = row2_c1.text_input("Question 2", key="co_q2")
+            Answer_2 = row2_c2.text_area("Answer 2", height=68, key="co_a2")
 
-    # Row 3
-    row3_c1, row3_c2 = st.columns(2)
-    Question_3 = row3_c1.text_input("Question 3", key="co_q3")
-    Answer_3 = row3_c2.text_area("Answer 3", height=68, key="co_a3")
+            # Row 3
+            row3_c1, row3_c2 = st.columns(2)
+            Question_3 = row3_c1.text_input("Question 3", key="co_q3")
+            Answer_3 = row3_c2.text_area("Answer 3", height=68, key="co_a3")
 
-    # Row 4
-    row4_c1, row4_c2 = st.columns(2)
-    Question_4 = row4_c1.text_input("Question 4", key="co_q4")
-    Answer_4 = row4_c2.text_area("Answer 4", height=68, key="co_a4")
+            # Row 4
+            row4_c1, row4_c2 = st.columns(2)
+            Question_4 = row4_c1.text_input("Question 4", key="co_q4")
+            Answer_4 = row4_c2.text_area("Answer 4", height=68, key="co_a4")
 
-    # Row 5
-    row5_c1, row5_c2 = st.columns(2)
-    Question_5 = row5_c1.text_input("Question 5", key="co_q5")
-    Answer_5 = row5_c2.text_area("Answer 5", height=68, key="co_a5")
+            # Row 5
+            row5_c1, row5_c2 = st.columns(2)
+            Question_5 = row5_c1.text_input("Question 5", key="co_q5")
+            Answer_5 = row5_c2.text_area("Answer 5", height=68, key="co_a5")
 
-    st.header("📝 Job Description & Notes")
-    selected_co_req, co_req_mapping = render_bullhorn_formatter_job_selector(
-        "Capital One", "co_req_selector", "co_jd",
-        "🔍 Select a Capital One Requisition (Type to search):",
-    )
-    Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="co_jd")
+    with st.container(border=True):
+        st.subheader('3. Requisition details')
+        selected_co_req, co_req_mapping = render_bullhorn_formatter_job_selector(
+            "Capital One", "co_req_selector", "co_jd",
+            "🔍 Select a Capital One Requisition (Type to search):",
+        )
+        Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="co_jd")
 
-    st.header("📂 File Uploads")
-    resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="co_res")
+    with st.container(border=True):
+        st.subheader('4. Original resume')
+        _ui89_upload_hint()
+        resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="co_res")
 
-    if st.button("🚀 Generate Capital One Submission", type="primary"):
+    if st.button("🚀 Generate Capital One Submission", type="primary", use_container_width=True):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -22398,23 +22530,27 @@ def capital_one_app():
 
                     if os.path.exists(pdf_file):
                         with open(pdf_file, "rb") as file:
-                            btn = st.download_button(
-                                label="⬇️ Download Generated PDF",
-                                data=file,
-                                file_name=pdf_file,
-                                mime="application/pdf",
-                                type="primary"
-                            )
+                            with st.container(border=True):
+                                _ui89_result_heading()
+                                btn = st.download_button(
+                                    label="⬇️ Download Generated PDF",
+                                    data=file,
+                                    file_name=pdf_file,
+                                    mime="application/pdf",
+                                    type="primary", use_container_width=True
+                                )
                         st.success(f"✅ Success! PDF Document is ready for download.")
                     else:
                         with open(docx_file, "rb") as file:
-                            btn = st.download_button(
-                                label="⬇️ Download Generated Word Doc (PDF Failed)",
-                                data=file,
-                                file_name=docx_file,
-                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                type="primary"
-                            )
+                            with st.container(border=True):
+                                _ui89_result_heading()
+                                btn = st.download_button(
+                                    label="⬇️ Download Generated Word Doc (PDF Failed)",
+                                    data=file,
+                                    file_name=docx_file,
+                                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    type="primary", use_container_width=True
+                                )
                         st.warning("⚠️ Success, but PDF conversion failed. Provided Word Document instead.")
 
                     # 4. Cleanup the temporary files
@@ -22438,85 +22574,92 @@ def capital_one_app():
 # ====================================================================
 def adusa_app():
     TEMPLATE_FILENAME = "ADUSA_Template.docx"
-    st.title("ADUSA Precision Extractor")
+    st.subheader('ADUSA Submission')
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("adusa")
 
-    st.header("📋 Candidate Information")
-    Candidate_Name = st.text_input(
-        "Candidate Name (as it should appear on the ADUSA submission)",
-        key="ad_name",
-    )
-    col1, col2 = st.columns(2)
-    with col1:
-        Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="ad_loc")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
+        Candidate_Name = st.text_input(
+            "Candidate Name (as it should appear on the ADUSA submission)",
+            key="ad_name",
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="ad_loc")
         
-        Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="ad_rem")
-        ad_location_name = ""
-        if Remote_or_Onsite == "Onsite/Hybrid":
-            ad_location_name = st.text_input("Location Name (e.g., HQ2)", key="ad_loc_name")
+            Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="ad_rem")
+            ad_location_name = ""
+            if Remote_or_Onsite == "Onsite/Hybrid":
+                ad_location_name = st.text_input("Location Name (e.g., HQ2)", key="ad_loc_name")
             
-        ad_start = st.text_input("Availability to Start", key="ad_start")
+            ad_start = st.text_input("Availability to Start", key="ad_start")
 
-    with col2:
-        Former_ADUSA = st.selectbox("Former ADUSA", ["Y", "N"], index=1, key="ad_form")
-        ad_mgr = ""
-        ad_dates = ""
-        if Former_ADUSA == "Y":
-            ad_mgr = st.text_input("Manager Name", key="ad_mgr")
-            ad_dates = st.text_input("Dates Worked", key="ad_dates")
-        # LinkedIn Removed for ADUSA
+        with col2:
+            Former_ADUSA = st.selectbox("Former ADUSA", ["Y", "N"], index=1, key="ad_form")
+            ad_mgr = ""
+            ad_dates = ""
+            if Former_ADUSA == "Y":
+                ad_mgr = st.text_input("Manager Name", key="ad_mgr")
+                ad_dates = st.text_input("Dates Worked", key="ad_dates")
+            # LinkedIn Removed for ADUSA
 
-    if Remote_or_Onsite == "Onsite/Hybrid" and ad_location_name.strip():
-        remote_val = f"Onsite/Hybrid - {ad_location_name.strip()}"
-    else:
-        remote_val = Remote_or_Onsite
+        if Remote_or_Onsite == "Onsite/Hybrid" and ad_location_name.strip():
+            remote_val = f"Onsite/Hybrid - {ad_location_name.strip()}"
+        else:
+            remote_val = Remote_or_Onsite
         
-    if Former_ADUSA == "Y":
-        former_adusa_val = f"Y - {ad_mgr.strip()}, {ad_dates.strip()}"
-    else:
-        former_adusa_val = "N"
+        if Former_ADUSA == "Y":
+            former_adusa_val = f"Y - {ad_mgr.strip()}, {ad_dates.strip()}"
+        else:
+            former_adusa_val = "N"
 
-    st.header("🎤 Supplier Technical Interview Results")
+    with st.container(border=True):
+        st.subheader("2. Supplier technical interview")
+        _ui89_qa_status('ad')
+        with st.expander("Questions and answers (up to five)", expanded=False):
     
-    # Row 1
-    row1_c1, row1_c2 = st.columns(2)
-    Question_1 = row1_c1.text_input("Question 1", key="ad_q1")
-    Answer_1 = row1_c2.text_area("Answer 1", height=68, key="ad_a1")
+            # Row 1
+            row1_c1, row1_c2 = st.columns(2)
+            Question_1 = row1_c1.text_input("Question 1", key="ad_q1")
+            Answer_1 = row1_c2.text_area("Answer 1", height=68, key="ad_a1")
 
-    # Row 2
-    row2_c1, row2_c2 = st.columns(2)
-    Question_2 = row2_c1.text_input("Question 2", key="ad_q2")
-    Answer_2 = row2_c2.text_area("Answer 2", height=68, key="ad_a2")
+            # Row 2
+            row2_c1, row2_c2 = st.columns(2)
+            Question_2 = row2_c1.text_input("Question 2", key="ad_q2")
+            Answer_2 = row2_c2.text_area("Answer 2", height=68, key="ad_a2")
 
-    # Row 3
-    row3_c1, row3_c2 = st.columns(2)
-    Question_3 = row3_c1.text_input("Question 3", key="ad_q3")
-    Answer_3 = row3_c2.text_area("Answer 3", height=68, key="ad_a3")
+            # Row 3
+            row3_c1, row3_c2 = st.columns(2)
+            Question_3 = row3_c1.text_input("Question 3", key="ad_q3")
+            Answer_3 = row3_c2.text_area("Answer 3", height=68, key="ad_a3")
 
-    # Row 4
-    row4_c1, row4_c2 = st.columns(2)
-    Question_4 = row4_c1.text_input("Question 4", key="ad_q4")
-    Answer_4 = row4_c2.text_area("Answer 4", height=68, key="ad_a4")
+            # Row 4
+            row4_c1, row4_c2 = st.columns(2)
+            Question_4 = row4_c1.text_input("Question 4", key="ad_q4")
+            Answer_4 = row4_c2.text_area("Answer 4", height=68, key="ad_a4")
 
-    # Row 5
-    row5_c1, row5_c2 = st.columns(2)
-    Question_5 = row5_c1.text_input("Question 5", key="ad_q5")
-    Answer_5 = row5_c2.text_area("Answer 5", height=68, key="ad_a5")
+            # Row 5
+            row5_c1, row5_c2 = st.columns(2)
+            Question_5 = row5_c1.text_input("Question 5", key="ad_q5")
+            Answer_5 = row5_c2.text_area("Answer 5", height=68, key="ad_a5")
 
-    st.header("📝 Job Description & Notes")
-    selected_ad_req, ad_req_mapping = render_bullhorn_formatter_job_selector(
-        "ADUSA", "ad_req_selector", "ad_jd",
-        "🔍 Select an ADUSA Requisition (Type to search):",
-    )
-    Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="ad_jd")
+    with st.container(border=True):
+        st.subheader('3. Requisition details')
+        selected_ad_req, ad_req_mapping = render_bullhorn_formatter_job_selector(
+            "ADUSA", "ad_req_selector", "ad_jd",
+            "🔍 Select an ADUSA Requisition (Type to search):",
+        )
+        Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="ad_jd")
 
-    st.header("📂 File Uploads")
-    resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="ad_res")
+    with st.container(border=True):
+        st.subheader('4. Original resume')
+        _ui89_upload_hint()
+        resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="ad_res")
 
-    if st.button("🚀 Generate ADUSA Submission", type="primary"):
+    if st.button("🚀 Generate ADUSA Submission", type="primary", use_container_width=True):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -22796,13 +22939,15 @@ def adusa_app():
                     )
                     
                     with open(out_file, "rb") as file:
-                        btn = st.download_button(
-                            label="⬇️ Download Generated Document",
-                            data=file,
-                            file_name=out_file,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary"
-                        )
+                        with st.container(border=True):
+                            _ui89_result_heading()
+                            btn = st.download_button(
+                                label="⬇️ Download Generated Document",
+                                data=file,
+                                file_name=out_file,
+                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                type="primary", use_container_width=True
+                            )
                     
                     st.success(f"✅ Success! Document is ready for download.")
 
@@ -22824,86 +22969,93 @@ def adusa_app():
 # ====================================================================
 def cbre_app():
     TEMPLATE_FILENAME = "CBRE_Template.docx"
-    st.title("CBRE Precision Extractor")
+    st.subheader('CBRE Submission')
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("cbre")
 
-    st.header("📋 Candidate Information")
-    Candidate_Name = st.text_input(
-        "Candidate Name (as it should appear on the CBRE submission)",
-        key="cb_name",
-    )
-    col1, col2 = st.columns(2)
-    with col1:
-        Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="cb_loc")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
+        Candidate_Name = st.text_input(
+            "Candidate Name (as it should appear on the CBRE submission)",
+            key="cb_name",
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="cb_loc")
         
-        Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="cb_rem")
-        cb_location_name = ""
-        if Remote_or_Onsite == "Onsite/Hybrid":
-            cb_location_name = st.text_input("Location Name (e.g., HQ2)", key="cb_loc_name")
+            Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="cb_rem")
+            cb_location_name = ""
+            if Remote_or_Onsite == "Onsite/Hybrid":
+                cb_location_name = st.text_input("Location Name (e.g., HQ2)", key="cb_loc_name")
             
-        cb_start = st.text_input("Availability to Start", key="cb_start")
+            cb_start = st.text_input("Availability to Start", key="cb_start")
 
-    with col2:
-        Former_CBRE = st.selectbox("Former CBRE", ["Y", "N"], index=1, key="cb_form")
-        cb_mgr = ""
-        cb_dates = ""
+        with col2:
+            Former_CBRE = st.selectbox("Former CBRE", ["Y", "N"], index=1, key="cb_form")
+            cb_mgr = ""
+            cb_dates = ""
+            if Former_CBRE == "Y":
+                cb_mgr = st.text_input("Manager Name", key="cb_mgr")
+                cb_dates = st.text_input("Dates Worked", key="cb_dates")
+            
+            LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="cb_link")
+
+        if Remote_or_Onsite == "Onsite/Hybrid" and cb_location_name.strip():
+            remote_val = f"Onsite/Hybrid - {cb_location_name.strip()}"
+        else:
+            remote_val = Remote_or_Onsite
+        
         if Former_CBRE == "Y":
-            cb_mgr = st.text_input("Manager Name", key="cb_mgr")
-            cb_dates = st.text_input("Dates Worked", key="cb_dates")
-            
-        LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="cb_link")
+            former_cbre_val = f"Y - {cb_mgr.strip()}, {cb_dates.strip()}"
+        else:
+            former_cbre_val = "N"
 
-    if Remote_or_Onsite == "Onsite/Hybrid" and cb_location_name.strip():
-        remote_val = f"Onsite/Hybrid - {cb_location_name.strip()}"
-    else:
-        remote_val = Remote_or_Onsite
-        
-    if Former_CBRE == "Y":
-        former_cbre_val = f"Y - {cb_mgr.strip()}, {cb_dates.strip()}"
-    else:
-        former_cbre_val = "N"
-
-    st.header("🎤 Supplier Technical Interview Results")
+    with st.container(border=True):
+        st.subheader("2. Supplier technical interview")
+        _ui89_qa_status('cb')
+        with st.expander("Questions and answers (up to five)", expanded=False):
     
-    # Row 1
-    row1_c1, row1_c2 = st.columns(2)
-    Question_1 = row1_c1.text_input("Question 1", key="cb_q1")
-    Answer_1 = row1_c2.text_area("Answer 1", height=68, key="cb_a1")
+            # Row 1
+            row1_c1, row1_c2 = st.columns(2)
+            Question_1 = row1_c1.text_input("Question 1", key="cb_q1")
+            Answer_1 = row1_c2.text_area("Answer 1", height=68, key="cb_a1")
 
-    # Row 2
-    row2_c1, row2_c2 = st.columns(2)
-    Question_2 = row2_c1.text_input("Question 2", key="cb_q2")
-    Answer_2 = row2_c2.text_area("Answer 2", height=68, key="cb_a2")
+            # Row 2
+            row2_c1, row2_c2 = st.columns(2)
+            Question_2 = row2_c1.text_input("Question 2", key="cb_q2")
+            Answer_2 = row2_c2.text_area("Answer 2", height=68, key="cb_a2")
 
-    # Row 3
-    row3_c1, row3_c2 = st.columns(2)
-    Question_3 = row3_c1.text_input("Question 3", key="cb_q3")
-    Answer_3 = row3_c2.text_area("Answer 3", height=68, key="cb_a3")
+            # Row 3
+            row3_c1, row3_c2 = st.columns(2)
+            Question_3 = row3_c1.text_input("Question 3", key="cb_q3")
+            Answer_3 = row3_c2.text_area("Answer 3", height=68, key="cb_a3")
 
-    # Row 4
-    row4_c1, row4_c2 = st.columns(2)
-    Question_4 = row4_c1.text_input("Question 4", key="cb_q4")
-    Answer_4 = row4_c2.text_area("Answer 4", height=68, key="cb_a4")
+            # Row 4
+            row4_c1, row4_c2 = st.columns(2)
+            Question_4 = row4_c1.text_input("Question 4", key="cb_q4")
+            Answer_4 = row4_c2.text_area("Answer 4", height=68, key="cb_a4")
 
-    # Row 5
-    row5_c1, row5_c2 = st.columns(2)
-    Question_5 = row5_c1.text_input("Question 5", key="cb_q5")
-    Answer_5 = row5_c2.text_area("Answer 5", height=68, key="cb_a5")
+            # Row 5
+            row5_c1, row5_c2 = st.columns(2)
+            Question_5 = row5_c1.text_input("Question 5", key="cb_q5")
+            Answer_5 = row5_c2.text_area("Answer 5", height=68, key="cb_a5")
 
-    st.header("📝 Job Description & Notes")
-    selected_cb_req, cb_req_mapping = render_bullhorn_formatter_job_selector(
-        "CBRE", "cb_req_selector", "cb_jd",
-        "🔍 Select a CBRE Requisition (Type to search):",
-    )
-    Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="cb_jd")
+    with st.container(border=True):
+        st.subheader('3. Requisition details')
+        selected_cb_req, cb_req_mapping = render_bullhorn_formatter_job_selector(
+            "CBRE", "cb_req_selector", "cb_jd",
+            "🔍 Select a CBRE Requisition (Type to search):",
+        )
+        Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="cb_jd")
 
-    st.header("📂 File Uploads")
-    resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="cb_res")
+    with st.container(border=True):
+        st.subheader('4. Original resume')
+        _ui89_upload_hint()
+        resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="cb_res")
 
-    if st.button("🚀 Generate CBRE Submission", type="primary"):
+    if st.button("🚀 Generate CBRE Submission", type="primary", use_container_width=True):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -23191,13 +23343,15 @@ def cbre_app():
                     )
                     
                     with open(out_file, "rb") as file:
-                        btn = st.download_button(
-                            label="⬇️ Download Generated Document",
-                            data=file,
-                            file_name=out_file,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary"
-                        )
+                        with st.container(border=True):
+                            _ui89_result_heading()
+                            btn = st.download_button(
+                                label="⬇️ Download Generated Document",
+                                data=file,
+                                file_name=out_file,
+                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                type="primary", use_container_width=True
+                            )
                     
                     st.success(f"✅ Success! Document is ready for download.")
 
@@ -23481,90 +23635,97 @@ def _repair_bnsf_omitted_structured_dated_roles(data, raw_text):
 
 def bnsf_app():
     TEMPLATE_FILENAME = "BNSF_Template.docx"
-    st.title("BNSF Precision Extractor")
+    st.subheader('BNSF Submission')
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("bnsf")
 
-    st.header("📋 Candidate Information")
-    Candidate_Name = st.text_input(
-        "Candidate Name (as it should appear on the BNSF submission)",
-        key="bn_name",
-    )
-    col1, col2 = st.columns(2)
-    with col1:
-        Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="bn_loc")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
+        Candidate_Name = st.text_input(
+            "Candidate Name (as it should appear on the BNSF submission)",
+            key="bn_name",
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="bn_loc")
         
-        Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="bn_rem")
-        bn_location_name = ""
-        if Remote_or_Onsite == "Onsite/Hybrid":
-            bn_location_name = st.text_input("Location Name (e.g., HQ2)", key="bn_loc_name")
+            Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="bn_rem")
+            bn_location_name = ""
+            if Remote_or_Onsite == "Onsite/Hybrid":
+                bn_location_name = st.text_input("Location Name (e.g., HQ2)", key="bn_loc_name")
             
-        bn_start = st.text_input("Availability to Start", key="bn_start")
+            bn_start = st.text_input("Availability to Start", key="bn_start")
         
-        # --- NEW BNSF SPECIFIC FIELDS ---
-        Bill_Rate = st.text_input("Bill Rate", key="bn_rate")
-        Work_Status = st.selectbox("Work Status", ["USC", "GC", "Visa"], index=0, key="bn_status")
+            # --- NEW BNSF SPECIFIC FIELDS ---
+            Bill_Rate = st.text_input("Bill Rate", key="bn_rate")
+            Work_Status = st.selectbox("Work Status", ["USC", "GC", "Visa"], index=0, key="bn_status")
 
-    with col2:
-        Former_BNSF = st.selectbox("Former BNSF", ["Y", "N"], index=1, key="bn_form")
-        bn_mgr = ""
-        bn_dates = ""
+        with col2:
+            Former_BNSF = st.selectbox("Former BNSF", ["Y", "N"], index=1, key="bn_form")
+            bn_mgr = ""
+            bn_dates = ""
+            if Former_BNSF == "Y":
+                bn_mgr = st.text_input("Manager Name", key="bn_mgr")
+                bn_dates = st.text_input("Dates Worked", key="bn_dates")
+            
+            LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="bn_link")
+
+        if Remote_or_Onsite == "Onsite/Hybrid" and bn_location_name.strip():
+            remote_val = f"Onsite/Hybrid - {bn_location_name.strip()}"
+        else:
+            remote_val = Remote_or_Onsite
+        
         if Former_BNSF == "Y":
-            bn_mgr = st.text_input("Manager Name", key="bn_mgr")
-            bn_dates = st.text_input("Dates Worked", key="bn_dates")
-            
-        LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="bn_link")
+            former_bnsf_val = f"Y - {bn_mgr.strip()}, {bn_dates.strip()}"
+        else:
+            former_bnsf_val = "N"
 
-    if Remote_or_Onsite == "Onsite/Hybrid" and bn_location_name.strip():
-        remote_val = f"Onsite/Hybrid - {bn_location_name.strip()}"
-    else:
-        remote_val = Remote_or_Onsite
-        
-    if Former_BNSF == "Y":
-        former_bnsf_val = f"Y - {bn_mgr.strip()}, {bn_dates.strip()}"
-    else:
-        former_bnsf_val = "N"
-
-    st.header("🎤 Supplier Technical Interview Results")
+    with st.container(border=True):
+        st.subheader("2. Supplier technical interview")
+        _ui89_qa_status('bn')
+        with st.expander("Questions and answers (up to five)", expanded=False):
     
-    # Row 1
-    row1_c1, row1_c2 = st.columns(2)
-    Question_1 = row1_c1.text_input("Question 1", key="bn_q1")
-    Answer_1 = row1_c2.text_area("Answer 1", height=68, key="bn_a1")
+            # Row 1
+            row1_c1, row1_c2 = st.columns(2)
+            Question_1 = row1_c1.text_input("Question 1", key="bn_q1")
+            Answer_1 = row1_c2.text_area("Answer 1", height=68, key="bn_a1")
 
-    # Row 2
-    row2_c1, row2_c2 = st.columns(2)
-    Question_2 = row2_c1.text_input("Question 2", key="bn_q2")
-    Answer_2 = row2_c2.text_area("Answer 2", height=68, key="bn_a2")
+            # Row 2
+            row2_c1, row2_c2 = st.columns(2)
+            Question_2 = row2_c1.text_input("Question 2", key="bn_q2")
+            Answer_2 = row2_c2.text_area("Answer 2", height=68, key="bn_a2")
 
-    # Row 3
-    row3_c1, row3_c2 = st.columns(2)
-    Question_3 = row3_c1.text_input("Question 3", key="bn_q3")
-    Answer_3 = row3_c2.text_area("Answer 3", height=68, key="bn_a3")
+            # Row 3
+            row3_c1, row3_c2 = st.columns(2)
+            Question_3 = row3_c1.text_input("Question 3", key="bn_q3")
+            Answer_3 = row3_c2.text_area("Answer 3", height=68, key="bn_a3")
 
-    # Row 4
-    row4_c1, row4_c2 = st.columns(2)
-    Question_4 = row4_c1.text_input("Question 4", key="bn_q4")
-    Answer_4 = row4_c2.text_area("Answer 4", height=68, key="bn_a4")
+            # Row 4
+            row4_c1, row4_c2 = st.columns(2)
+            Question_4 = row4_c1.text_input("Question 4", key="bn_q4")
+            Answer_4 = row4_c2.text_area("Answer 4", height=68, key="bn_a4")
 
-    # Row 5
-    row5_c1, row5_c2 = st.columns(2)
-    Question_5 = row5_c1.text_input("Question 5", key="bn_q5")
-    Answer_5 = row5_c2.text_area("Answer 5", height=68, key="bn_a5")
+            # Row 5
+            row5_c1, row5_c2 = st.columns(2)
+            Question_5 = row5_c1.text_input("Question 5", key="bn_q5")
+            Answer_5 = row5_c2.text_area("Answer 5", height=68, key="bn_a5")
 
-    st.header("📝 Job Description & Notes")
-    selected_bn_req, bn_req_mapping = render_bullhorn_formatter_job_selector(
-        "BNSF", "bn_req_selector", "bn_jd",
-        "🔍 Select a BNSF Requisition (Type to search):",
-    )
-    Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="bn_jd")
+    with st.container(border=True):
+        st.subheader('3. Requisition details')
+        selected_bn_req, bn_req_mapping = render_bullhorn_formatter_job_selector(
+            "BNSF", "bn_req_selector", "bn_jd",
+            "🔍 Select a BNSF Requisition (Type to search):",
+        )
+        Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="bn_jd")
 
-    st.header("📂 File Uploads")
-    resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="bn_res")
+    with st.container(border=True):
+        st.subheader('4. Original resume')
+        _ui89_upload_hint()
+        resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="bn_res")
 
-    if st.button("🚀 Generate BNSF Submission", type="primary"):
+    if st.button("🚀 Generate BNSF Submission", type="primary", use_container_width=True):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -23862,13 +24023,15 @@ def bnsf_app():
                     )
                     
                     with open(out_file, "rb") as file:
-                        btn = st.download_button(
-                            label="⬇️ Download Generated Document",
-                            data=file,
-                            file_name=out_file,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary"
-                        )
+                        with st.container(border=True):
+                            _ui89_result_heading()
+                            btn = st.download_button(
+                                label="⬇️ Download Generated Document",
+                                data=file,
+                                file_name=out_file,
+                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                type="primary", use_container_width=True
+                            )
                     
                     st.success(f"✅ Success! Document is ready for download.")
 
@@ -23890,70 +24053,78 @@ def bnsf_app():
 # ====================================================================
 def dallas_generic_app():
     TEMPLATE_FILENAME = "DallasGeneric_Template.docx"
-    st.title("Dallas Generic Precision Extractor")
+    st.subheader('Dallas Generic Submission')
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("dallas")
 
-    st.header("📋 Candidate Information")
-    Candidate_Name = st.text_input(
-        "Candidate Name (as it should appear on the Dallas Generic submission)",
-        key="dg_name",
-    )
-    col1, col2 = st.columns(2)
-    with col1:
-        Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="dg_loc")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
+        Candidate_Name = st.text_input(
+            "Candidate Name (as it should appear on the Dallas Generic submission)",
+            key="dg_name",
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="dg_loc")
         
-        Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="dg_rem")
-        dg_location_name = ""
-        if Remote_or_Onsite == "Onsite/Hybrid":
-            dg_location_name = st.text_input("Location Name (e.g., HQ2)", key="dg_loc_name")
+            Remote_or_Onsite = st.selectbox("Remote or Onsite/Hybrid", ["Remote", "Onsite/Hybrid"], index=0, key="dg_rem")
+            dg_location_name = ""
+            if Remote_or_Onsite == "Onsite/Hybrid":
+                dg_location_name = st.text_input("Location Name (e.g., HQ2)", key="dg_loc_name")
             
-        dg_start = st.text_input("Availability to Start", key="dg_start")
+            dg_start = st.text_input("Availability to Start", key="dg_start")
 
-    with col2:
-        LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="dg_link")
+        with col2:
+            LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="dg_link")
 
-    if Remote_or_Onsite == "Onsite/Hybrid" and dg_location_name.strip():
-        remote_val = f"Onsite/Hybrid - {dg_location_name.strip()}"
-    else:
-        remote_val = Remote_or_Onsite
+        if Remote_or_Onsite == "Onsite/Hybrid" and dg_location_name.strip():
+            remote_val = f"Onsite/Hybrid - {dg_location_name.strip()}"
+        else:
+            remote_val = Remote_or_Onsite
 
-    st.header("🎤 Supplier Technical Interview Results")
+    with st.container(border=True):
+        st.subheader("2. Supplier technical interview")
+        _ui89_qa_status('dg')
+        with st.expander("Questions and answers (up to five)", expanded=False):
     
-    # Row 1
-    row1_c1, row1_c2 = st.columns(2)
-    Question_1 = row1_c1.text_input("Question 1", key="dg_q1")
-    Answer_1 = row1_c2.text_area("Answer 1", height=68, key="dg_a1")
+            # Row 1
+            row1_c1, row1_c2 = st.columns(2)
+            Question_1 = row1_c1.text_input("Question 1", key="dg_q1")
+            Answer_1 = row1_c2.text_area("Answer 1", height=68, key="dg_a1")
 
-    # Row 2
-    row2_c1, row2_c2 = st.columns(2)
-    Question_2 = row2_c1.text_input("Question 2", key="dg_q2")
-    Answer_2 = row2_c2.text_area("Answer 2", height=68, key="dg_a2")
+            # Row 2
+            row2_c1, row2_c2 = st.columns(2)
+            Question_2 = row2_c1.text_input("Question 2", key="dg_q2")
+            Answer_2 = row2_c2.text_area("Answer 2", height=68, key="dg_a2")
 
-    # Row 3
-    row3_c1, row3_c2 = st.columns(2)
-    Question_3 = row3_c1.text_input("Question 3", key="dg_q3")
-    Answer_3 = row3_c2.text_area("Answer 3", height=68, key="dg_a3")
+            # Row 3
+            row3_c1, row3_c2 = st.columns(2)
+            Question_3 = row3_c1.text_input("Question 3", key="dg_q3")
+            Answer_3 = row3_c2.text_area("Answer 3", height=68, key="dg_a3")
 
-    # Row 4
-    row4_c1, row4_c2 = st.columns(2)
-    Question_4 = row4_c1.text_input("Question 4", key="dg_q4")
-    Answer_4 = row4_c2.text_area("Answer 4", height=68, key="dg_a4")
+            # Row 4
+            row4_c1, row4_c2 = st.columns(2)
+            Question_4 = row4_c1.text_input("Question 4", key="dg_q4")
+            Answer_4 = row4_c2.text_area("Answer 4", height=68, key="dg_a4")
 
-    # Row 5
-    row5_c1, row5_c2 = st.columns(2)
-    Question_5 = row5_c1.text_input("Question 5", key="dg_q5")
-    Answer_5 = row5_c2.text_area("Answer 5", height=68, key="dg_a5")
+            # Row 5
+            row5_c1, row5_c2 = st.columns(2)
+            Question_5 = row5_c1.text_input("Question 5", key="dg_q5")
+            Answer_5 = row5_c2.text_area("Answer 5", height=68, key="dg_a5")
 
-    st.header("📝 Job Description & Notes")
-    Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="dg_jd")
+    with st.container(border=True):
+        st.subheader('3. Requisition details')
+        st.caption("Manual entry · Paste or edit the job description and manager notes below.")
+        Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="dg_jd")
 
-    st.header("📂 File Uploads")
-    resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="dg_res")
+    with st.container(border=True):
+        st.subheader('4. Original resume')
+        _ui89_upload_hint()
+        resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="dg_res")
 
-    if st.button("🚀 Generate Dallas Generic Submission", type="primary"):
+    if st.button("🚀 Generate Dallas Generic Submission", type="primary", use_container_width=True):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -24246,13 +24417,15 @@ def dallas_generic_app():
                     )
                     
                     with open(out_file, "rb") as file:
-                        btn = st.download_button(
-                            label="⬇️ Download Generated Document",
-                            data=file,
-                            file_name=out_file,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary"
-                        )
+                        with st.container(border=True):
+                            _ui89_result_heading()
+                            btn = st.download_button(
+                                label="⬇️ Download Generated Document",
+                                data=file,
+                                file_name=out_file,
+                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                type="primary", use_container_width=True
+                            )
                     
                     st.success(f"✅ Success! Document is ready for download.")
 
@@ -24273,13 +24446,14 @@ def dallas_generic_app():
 # --- 📄 NEW APP: PDF TO WORD CONVERTER 📄 ---
 # ====================================================================
 def pdf_to_word_app():
-    st.title("PDF to Word Converter")
+    st.subheader("PDF to Word converter")
     st.markdown("Upload a PDF resume below to convert it to a Word Document (.docx) without any AI formatting or content changes.")
 
-    st.header("📂 File Upload")
-    resume_file = st.file_uploader("📤 Upload PDF Resume...", type=['pdf'], key="pdf2word_res")
+    with st.container(border=True):
+        st.subheader("Original PDF")
+        resume_file = st.file_uploader("📤 Upload PDF Resume...", type=['pdf'], key="pdf2word_res")
 
-    if st.button("🔄 Convert to Word (Adobe High Fidelity)", type="primary"):
+    if st.button("🔄 Convert to Word (Adobe High Fidelity)", type="primary", use_container_width=True):
         if not resume_file:
             st.error("❌ Error: Please upload a PDF file.")
         else:
@@ -24298,13 +24472,15 @@ def pdf_to_word_app():
 
                     docx_filename = f"Converted_{resume_file.name.replace('.pdf', '')}.docx"
 
-                    st.download_button(
-                        label="⬇️ Download Word Document",
-                        data=docx_bytes,
-                        file_name=docx_filename,
-                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        type="primary"
-                    )
+                    with st.container(border=True):
+                        st.subheader("Converted Word document")
+                        st.download_button(
+                            label="⬇️ Download Word Document",
+                            data=docx_bytes,
+                            file_name=docx_filename,
+                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            type="primary", use_container_width=True
+                        )
                     st.success("✅ Success! Document converted with full formatting preserved.")
 
                 except KeyError:
@@ -26586,86 +26762,96 @@ def process_deloitte_doc(template_path, mapping, resume_path, output_path):
     doc.save(output_path)
 def deloitte_app():
     TEMPLATE_FILENAME = "Deloitte_Template.docx"
-    st.title("Deloitte Precision Extractor")
+    st.subheader('Deloitte Submission')
 
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("deloitte")
 
-    st.header("📋 Candidate Information")
-    col1, col2 = st.columns(2)
-    with col1:
-        Legal_Name = st.text_input("Candidate Legal Name", key="del_legal")
-        Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="del_loc")
-    with col2:
-        Preferred_Name = st.text_input("Preferred Name", key="del_pref")
-        Time_Off = st.text_input("Upcoming Scheduled Time off", key="del_toff")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
+        col1, col2 = st.columns(2)
+        with col1:
+            Legal_Name = st.text_input("Candidate Legal Name", key="del_legal")
+            Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="del_loc")
+        with col2:
+            Preferred_Name = st.text_input("Preferred Name", key="del_pref")
+            Time_Off = st.text_input("Upcoming Scheduled Time off", key="del_toff")
 
-    st.header("📝 Job Description & Notes")
+    with st.container(border=True):
+        st.subheader('2. Requisition details')
 
-    # v69: Deloitte requisitions now come from Bullhorn Jobs - Formatter Data.
-    # Skills Matrix is parsed directly from the selected JD, eliminating the
-    # manually maintained matrix columns from the retired tracker.
-    options, req_mapping = _bullhorn_formatter_requisition_options("Deloitte")
+        # v69: Deloitte requisitions now come from Bullhorn Jobs - Formatter Data.
+        # Skills Matrix is parsed directly from the selected JD, eliminating the
+        # manually maintained matrix columns from the retired tracker.
+        options, req_mapping = _bullhorn_formatter_requisition_options("Deloitte")
 
-    if "del_jd" not in st.session_state:
-        st.session_state.del_jd = ""
-    if "del_notes" not in st.session_state:
-        st.session_state.del_notes = ""
-    if "del_skills" not in st.session_state:
-        st.session_state.del_skills = ""
-
-    def update_jd_text():
-        selected = st.session_state.get("del_req_selector", "None")
-        if selected != "None" and selected in req_mapping:
-            description = str(
-                req_mapping[selected].get("description", "") or ""
-            ).strip()
-            st.session_state.del_jd = description
-            st.session_state.del_skills = deloitte_skills_matrix_text_from_jd(
-                description
-            )
-            st.session_state.del_notes = ""
-        else:
+        if "del_jd" not in st.session_state:
             st.session_state.del_jd = ""
-            st.session_state.del_skills = ""
+        if "del_notes" not in st.session_state:
             st.session_state.del_notes = ""
+        if "del_skills" not in st.session_state:
+            st.session_state.del_skills = ""
 
-    selected_req = st.selectbox(
-        "🔍 Select a Deloitte Requisition (Type to search):",
-        options=options,
-        key="del_req_selector",
-        on_change=update_jd_text,
-    )
+        def update_jd_text():
+            selected = st.session_state.get("del_req_selector", "None")
+            if selected != "None" and selected in req_mapping:
+                description = str(
+                    req_mapping[selected].get("description", "") or ""
+                ).strip()
+                st.session_state.del_jd = description
+                st.session_state.del_skills = deloitte_skills_matrix_text_from_jd(
+                    description
+                )
+                st.session_state.del_notes = ""
+            else:
+                st.session_state.del_jd = ""
+                st.session_state.del_skills = ""
+                st.session_state.del_notes = ""
 
-    selected_req_data = req_mapping.get(selected_req, {}) if selected_req != "None" else {}
-    is_deloitte_rfp = deloitte_is_rfp_requisition(selected_req_data)
-    active_template_filename = DELOITTE_RFP_TEMPLATE_FILENAME if is_deloitte_rfp else TEMPLATE_FILENAME
-
-    if is_deloitte_rfp:
-        st.info("📄 This RFP requisition will use the Deloitte Candidate Evaluation Report template.")
-
-    def refresh_deloitte_matrix_from_jd():
-        # Also supports a manually pasted/edited Deloitte JD when no dropdown
-        # requisition is available. Matrix content always comes only from the
-        # explicit Skills Matrix section of the current JD.
-        st.session_state.del_skills = deloitte_skills_matrix_text_from_jd(
-            st.session_state.get("del_jd", "")
+        _ui89_requisition_help('job description and explicit skills matrix')
+        selected_req = st.selectbox(
+            "🔍 Select a Deloitte Requisition (Type to search):",
+            options=options,
+            key="del_req_selector",
+            on_change=update_jd_text,
         )
+        _ui89_requisition_status(selected_req, req_mapping)
 
-    Job_Description = st.text_area(
-        "1. Official Job Description (Paste generic JD here):",
-        height=150,
-        key="del_jd",
-        on_change=refresh_deloitte_matrix_from_jd,
-    )
-    Chat_Notes = st.text_area("2. Notes (Optional - Overrides JD):", height=100, key="del_notes")
-    Skills_Matrix = st.text_area("3. Skills Matrix:", height=100, key="del_skills")
+        selected_req_data = req_mapping.get(selected_req, {}) if selected_req != "None" else {}
+        is_deloitte_rfp = deloitte_is_rfp_requisition(selected_req_data)
+        active_template_filename = DELOITTE_RFP_TEMPLATE_FILENAME if is_deloitte_rfp else TEMPLATE_FILENAME
 
-    st.header("📂 File Uploads")
-    resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="del_res")
+        if is_deloitte_rfp:
+            st.info("📄 This RFP requisition will use the Deloitte Candidate Evaluation Report template.")
 
-    if st.button("🚀 Generate Deloitte Submission", type="primary"):
+        def refresh_deloitte_matrix_from_jd():
+            # Also supports a manually pasted/edited Deloitte JD when no dropdown
+            # requisition is available. Matrix content always comes only from the
+            # explicit Skills Matrix section of the current JD.
+            st.session_state.del_skills = deloitte_skills_matrix_text_from_jd(
+                st.session_state.get("del_jd", "")
+            )
+
+        st.caption("Job description: " + _ui89_field_status('del_jd', selected_req, req_mapping, 'description'))
+        Job_Description = st.text_area(
+            "1. Official Job Description (Paste generic JD here):",
+            height=150,
+            key="del_jd",
+            on_change=refresh_deloitte_matrix_from_jd,
+        )
+        st.caption('Additional notes' + ": " + _ui89_field_status('del_notes'))
+        with st.expander('Additional notes', expanded=False):
+            Chat_Notes = st.text_area("2. Notes (Optional - Overrides JD):", height=100, key="del_notes")
+        st.caption("Skills matrix: " + _ui89_field_status("del_skills") + ". Editing the JD refreshes the matrix from its explicit Skills Matrix section. Review or manually edit the matrix afterward.")
+        Skills_Matrix = st.text_area("3. Skills Matrix:", height=100, key="del_skills")
+
+    with st.container(border=True):
+        st.subheader('3. Original resume')
+        _ui89_upload_hint()
+        resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="del_res")
+
+    if st.button("🚀 Generate Deloitte Submission", type="primary", use_container_width=True):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not resume_file:
@@ -27183,13 +27369,15 @@ def deloitte_app():
                     )
                     
                     with open(out_file, "rb") as file:
-                        btn = st.download_button(
-                            label="⬇️ Download Generated Document",
-                            data=file,
-                            file_name=out_file,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary"
-                        )
+                        with st.container(border=True):
+                            _ui89_result_heading()
+                            btn = st.download_button(
+                                label="⬇️ Download Generated Document",
+                                data=file,
+                                file_name=out_file,
+                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                type="primary", use_container_width=True
+                            )
                     
                     st.success(f"✅ Success! Document is ready for download.")
 
@@ -29298,115 +29486,124 @@ def process_navy_federal_word_doc(temp_path, mapping, out_path):
 def navy_federal_app():
     TEMPLATE_FILENAME = "Navy_Federal.docx"
 
-    st.title("Navy Federal Precision Extractor")
+    st.subheader('Navy Federal Submission')
 
     # ================================================================
     # API CONFIGURATION
     # ================================================================
     with st.sidebar:
-        st.header("🔑 API Configuration")
+        st.subheader("AI configuration")
         API_KEY = render_ai_api_configuration("navy")
 
     # ================================================================
     # CANDIDATE INFORMATION
     # ================================================================
-    st.header("📋 Candidate Information")
+    with st.container(border=True):
+        st.subheader("1. Candidate information")
 
-    col1, col2 = st.columns(2)
+        col1, col2 = st.columns(2)
 
-    with col1:
-        Full_Legal_Name = st.text_input(
-            "Full Legal Name",
-            key="navy_full_name",
-        )
+        with col1:
+            Full_Legal_Name = st.text_input(
+                "Full Legal Name",
+                key="navy_full_name",
+            )
 
-        Work_Location = st.text_input(
-            "Work Location",
-            key="navy_location",
-        )
+            Work_Location = st.text_input(
+                "Work Location",
+                key="navy_location",
+            )
 
-    with col2:
-        Work_Arrangement = st.selectbox(
-            "Hybrid/Onsite/Remote",
-            ["Hybrid", "Onsite", "Remote"],
-            index=0,
-            key="navy_remote",
-        )
+        with col2:
+            Work_Arrangement = st.selectbox(
+                "Hybrid/Onsite/Remote",
+                ["Hybrid", "Onsite", "Remote"],
+                index=0,
+                key="navy_remote",
+            )
 
-        Work_Authorization = st.selectbox(
-            "Work Authorization",
-            [
-                "Authorized to work in the U.S. and will not require visa sponsorship now or in the future",
-                "Authorized to work in the U.S. and may require visa sponsorship in the future",
-            ],
-            index=0,
-            key="navy_work_auth",
-        )
+            Work_Authorization = st.selectbox(
+                "Work Authorization",
+                [
+                    "Authorized to work in the U.S. and will not require visa sponsorship now or in the future",
+                    "Authorized to work in the U.S. and may require visa sponsorship in the future",
+                ],
+                index=0,
+                key="navy_work_auth",
+            )
 
-    # ================================================================
-    # NAVY FEDERAL REQUISITION
-    # ================================================================
-    st.header("📝 Navy Federal Requisition")
+        # ================================================================
+        # NAVY FEDERAL REQUISITION
+        # ================================================================
+    with st.container(border=True):
+        st.subheader('2. Requisition details')
 
-    # v69: Navy Federal requisitions now come from Bullhorn Jobs - Formatter Data.
-    options, req_mapping = _bullhorn_formatter_requisition_options("Navy Federal")
+        # v69: Navy Federal requisitions now come from Bullhorn Jobs - Formatter Data.
+        options, req_mapping = _bullhorn_formatter_requisition_options("Navy Federal")
 
-    if "navy_jd" not in st.session_state:
-        st.session_state.navy_jd = ""
-    if "navy_internal_notes" not in st.session_state:
-        st.session_state.navy_internal_notes = ""
-
-    def update_navy_jd_text():
-        selected = st.session_state.get("navy_req_selector", "None")
-        if selected != "None" and selected in req_mapping:
-            st.session_state.navy_jd = str(
-                req_mapping[selected].get("description", "") or ""
-            ).strip()
-            # Internal Notes remain recruiter-entered, not inferred from Bullhorn.
-            st.session_state.navy_internal_notes = ""
-        else:
+        if "navy_jd" not in st.session_state:
             st.session_state.navy_jd = ""
+        if "navy_internal_notes" not in st.session_state:
             st.session_state.navy_internal_notes = ""
 
-    selected_req = st.selectbox(
-        "🔍 Select a Navy Federal Requisition (Type to search):",
-        options=options,
-        key="navy_req_selector",
-        on_change=update_navy_jd_text,
-    )
+        def update_navy_jd_text():
+            selected = st.session_state.get("navy_req_selector", "None")
+            if selected != "None" and selected in req_mapping:
+                st.session_state.navy_jd = str(
+                    req_mapping[selected].get("description", "") or ""
+                ).strip()
+                # Internal Notes remain recruiter-entered, not inferred from Bullhorn.
+                st.session_state.navy_internal_notes = ""
+            else:
+                st.session_state.navy_jd = ""
+                st.session_state.navy_internal_notes = ""
 
-    selected_req_context = (
-        req_mapping.get(selected_req, {})
-        if selected_req != "None"
-        else {}
-    )
+        _ui89_requisition_help('job description')
+        selected_req = st.selectbox(
+            "🔍 Select a Navy Federal Requisition (Type to search):",
+            options=options,
+            key="navy_req_selector",
+            on_change=update_navy_jd_text,
+        )
+        _ui89_requisition_status(selected_req, req_mapping)
 
-    Job_Description = st.text_area(
-        "1. Official Fieldglass Job Description:",
-        height=175,
-        key="navy_jd",
-    )
+        selected_req_context = (
+            req_mapping.get(selected_req, {})
+            if selected_req != "None"
+            else {}
+        )
 
-    Internal_Notes = st.text_area(
-        "2. Internal Notes (Optional - Recruiter Context):",
-        height=100,
-        key="navy_internal_notes",
-    )
+        st.caption("Job description: " + _ui89_field_status('navy_jd', selected_req, req_mapping, 'description'))
+        Job_Description = st.text_area(
+            "1. Official Fieldglass Job Description:",
+            height=175,
+            key="navy_jd",
+        )
 
-    # ================================================================
-    # FILE UPLOAD
-    # ================================================================
-    st.header("📂 File Uploads")
+        st.caption('Internal recruiting notes' + ": " + _ui89_field_status('navy_internal_notes'))
+        with st.expander('Internal recruiting notes', expanded=False):
+            Internal_Notes = st.text_area(
+                "2. Internal Notes (Optional - Recruiter Context):",
+                height=100,
+                key="navy_internal_notes",
+            )
 
-    resume_file = st.file_uploader(
-        "📤 Upload the candidate's resume...",
-        type=["pdf", "docx", "doc"],
-        key="navy_res",
-    )
+        # ================================================================
+        # FILE UPLOAD
+        # ================================================================
+    with st.container(border=True):
+        st.subheader('3. Original resume')
+        _ui89_upload_hint()
+
+        resume_file = st.file_uploader(
+            "📤 Upload the candidate's resume...",
+            type=["pdf", "docx", "doc"],
+            key="navy_res",
+        )
 
     if st.button(
         "🚀 Generate Navy Federal Submission",
-        type="primary",
+        type="primary", use_container_width=True,
         key="navy_generate",
     ):
         validation_errors = []
@@ -30173,16 +30370,18 @@ FULL ORIGINAL RESUME:
                 )
 
                 with open(out_file, "rb") as file:
-                    st.download_button(
-                        label="⬇️ Download Generated Document",
-                        data=file,
-                        file_name=out_file,
-                        mime=(
-                            "application/vnd.openxmlformats-"
-                            "officedocument.wordprocessingml.document"
-                        ),
-                        type="primary",
-                    )
+                    with st.container(border=True):
+                        _ui89_result_heading()
+                        st.download_button(
+                            label="⬇️ Download Generated Document",
+                            data=file,
+                            file_name=out_file,
+                            mime=(
+                                "application/vnd.openxmlformats-"
+                                "officedocument.wordprocessingml.document"
+                            ),
+                            type="primary", use_container_width=True,
+                        )
 
                 st.success("✅ Navy Federal submission is ready.")
 
@@ -30207,8 +30406,13 @@ FULL ORIGINAL RESUME:
 # --- MAIN ROUTING LOGIC (The Dropdown Page) ---
 # ====================================================================
 
-st.title("Resume Formatter")
-st.markdown("Please select your client account below to access the customized formatter.")
+st.markdown("""
+<div class="rf-banner">
+    <h1>Resume Formatter</h1>
+    <p>Client-specific resume preparation and submission tools</p>
+</div>
+""", unsafe_allow_html=True)
+st.caption("Select a client account or tool to get started.")
 
 # Provider selection is intentionally hidden in the current production build.
 # Gemini remains fully implemented above. To restore the A/B selector later, set
@@ -30238,6 +30442,15 @@ client_selection = st.selectbox(
     "Select Client Account or Tool:", 
     ["Fannie Mae", "Freddie Mac", "Navy Federal", "Deloitte", "Peraton", "Capital One", "ADUSA", "CBRE", "BNSF", "Dallas Generic", "PDF to Word"]
 )
+
+with st.sidebar:
+    st.subheader("Resume Formatter")
+    st.caption(f"Version {_FORMATTER_BUILD_VERSION}")
+    if client_selection == "PDF to Word":
+        st.caption("Upload PDF · Convert · Download Word document")
+    else:
+        st.caption("Candidate details · Job details · Original resume · Generate and review")
+    st.divider()
 
 st.divider()
 
