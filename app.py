@@ -1,3 +1,4 @@
+# v92: UI-only visual refinement: accessible guidance, section headings, field statuses and Deloitte example panels.
 # v91: Deloitte Skills Matrix UI guidance; one competency per line, with examples. No processing changes.
 # v90: UI-only readability, compact action buttons, screening guidance and visible Fannie requisition fields.
 # v89: UI-only modernization; v88 generation, validation, document and email workflows retained.
@@ -111,6 +112,48 @@ st.markdown("""
     @media (max-width: 640px) {
         .stApp .block-container { padding-left: 1rem; padding-right: 1rem; }
         .rf-banner { padding: .9rem 1rem; }
+    }
+
+    /* v92: restrained presentation accents; native widgets remain unchanged. */
+    .rf-banner { box-shadow: 0 3px 12px rgba(19,55,99,.12); }
+    [data-testid="stWidgetLabel"] p { font-weight: 550; line-height: 1.45; }
+    [data-testid="stExpander"] summary { font-weight: 550; }
+    [data-testid="stExpander"] details { border-color: rgba(103,125,151,.36); }
+    [data-testid="stExpander"] summary:hover { background: rgba(83,126,172,.07); }
+    .rf-section-heading { display: flex; align-items: center; gap: .65rem; margin: .05rem 0 .3rem; }
+    .rf-section-heading h3 { color: inherit !important; font-size: 1.22rem !important; line-height: 1.4 !important; font-weight: 650; margin: 0; padding: 0; }
+    .rf-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+    .rf-section-number { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 1.8rem; height: 1.8rem; border-radius: 7px; background: #133763; color: #fff; font-weight: 650; font-size: .88rem; }
+    /* Explicit paired foreground/background colors for contrast in either theme. */
+    .rf-guidance { box-sizing: border-box; background: #F4F7FB; color: #313D4C; border: 1px solid #D8E2EE; border-left: 3px solid #245487; border-radius: 9px; padding: .72rem .9rem; font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
+    .rf-guidance p { color: #313D4C !important; margin: 0 !important; font-size: inherit; line-height: inherit; }
+    .rf-guidance strong { color: #133763 !important; font-weight: 650; }
+    .rf-guidance .rf-guidance-foot { margin-top: .45rem !important; }
+    .rf-choice-grid, .rf-example-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .8rem; align-items: start; }
+    .rf-choice-grid { align-items: stretch; }
+    .rf-choice { padding: .55rem .65rem; background: #FFFFFF; border: 1px solid #D8E2EE; border-radius: 7px; min-width: 0; }
+    .rf-choice strong { display: block; margin-bottom: .15rem; }
+    .rf-field-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .5rem; row-gap: .2rem; font-size: .86rem; line-height: 1.4; color: inherit; }
+    .rf-field-label { font-weight: 650; }
+    .rf-field-state { display: inline-block; background: #F2F4F7; color: #455568; border: 1px solid #DDE3EA; border-radius: 5px; padding: .17rem .46rem; overflow-wrap: anywhere; }
+    .rf-field-state.rf-loaded { background: #EAF1F9; color: #133763; border-color: #C9D9EA; }
+    .rf-field-state.rf-edited { background: #EDF5F3; color: #20564A; border-color: #CFE3DD; }
+    .rf-plain-hint { font-size: .875rem; line-height: 1.5; color: inherit; margin: 0; overflow-wrap: anywhere; }
+    .rf-plain-hint strong { font-weight: 650; }
+    .rf-action-hint { border-left: 3px solid #245487; padding: .2rem 0 .2rem .75rem; font-size: .93rem; line-height: 1.45; color: inherit; }
+    .rf-action-hint strong { font-weight: 650; }
+    .rf-matrix-guide { box-sizing: border-box; background: #FFFFFF; color: #313D4C; border: 1px solid #D8E2EE; border-radius: 10px; padding: .85rem .95rem; font-size: .9rem; line-height: 1.5; }
+    .rf-matrix-guide p { color: #313D4C !important; margin: 0 0 .6rem !important; font-size: inherit; line-height: inherit; }
+    .rf-matrix-guide p.rf-matrix-rule { color: #133763 !important; font-weight: 650; }
+    .rf-example-title { display: flex; align-items: center; gap: .38rem; font-size: .87rem; font-weight: 650; margin: 0 0 .35rem; color: #263344; }
+    .rf-example-icon { display: inline-flex; flex: 0 0 .95rem; width: .95rem; height: .95rem; align-items: center; justify-content: center; border-radius: 50%; font-size: .72rem; font-weight: 700; line-height: 1; }
+    .rf-example-icon.rf-correct { background: #18764B; color: #FFFFFF; }
+    .rf-example-icon.rf-incorrect { border: 1px solid #B73C3C; color: #A32E2E; background: #FFFFFF; }
+    .rf-example-content { background: #F3F6FA; color: #263344; border: 1px solid #D5DFE9; border-radius: 7px; padding: .55rem .7rem; white-space: pre-line; overflow-wrap: anywhere; font-size: .88rem; line-height: 1.45; }
+    @media (max-width: 720px) {
+        .rf-choice-grid, .rf-example-grid { grid-template-columns: minmax(0,1fr); gap: .65rem; }
+        .rf-guidance, .rf-matrix-guide { padding: .65rem .75rem; }
+        .rf-section-heading h3 { font-size: 1.12rem !important; }
     }
 </style>
 """, unsafe_allow_html=True)
@@ -4271,7 +4314,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v91"
+_FORMATTER_BUILD_VERSION = "v92"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -8746,7 +8789,7 @@ def render_bullhorn_formatter_job_selector(
         on_change=_update_selected_bullhorn_jd,
     )
     _ui89_requisition_status(selected, req_mapping)
-    st.caption("Job description: " + _ui89_field_status(jd_state_key, selected, req_mapping, "description"))
+    _ui92_field_line('Job description', _ui89_field_status(jd_state_key, selected, req_mapping, 'description'))
     return selected, req_mapping
 
 def extract_deloitte_skills_matrix_from_jd(job_description):
@@ -8875,21 +8918,63 @@ def deloitte_skills_matrix_text_from_jd(job_description):
 # --- v89 UI HELPERS (read-only; no callbacks, API calls or state writes) ---
 # ====================================================================
 
+def _ui92_section_heading(number, label):
+    from html import escape
+    st.markdown(
+        f'<div class="rf-section-heading"><span class="rf-section-number" aria-hidden="true">{escape(str(number))}</span>'
+        f'<h3><span class="rf-sr-only">Section {escape(str(number))}: </span>{escape(label)}</h3></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _ui92_field_line(label, status):
+    from html import escape
+    status = str(status)
+    tone = (" rf-loaded" if status == "Saved requisition text loaded; editable" else
+            " rf-edited" if status in ("Edited or manually entered; editable", "Text entered; editable") else "")
+    st.markdown(
+        f'<div class="rf-field-line"><span class="rf-field-label">{escape(label)}:</span>'
+        f'<span class="rf-field-state{tone}">{escape(status)}</span></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _ui92_matrix_guide():
+    # Static examples, intentionally separate from the actual editable matrix widget.
+    st.markdown(
+        '<div class="rf-matrix-guide">'
+        '<p>Editing the JD refreshes the matrix from its explicit Skills Matrix section. Review or manually edit the matrix afterward.</p>'
+        '<p class="rf-matrix-rule">Enter one skill or competency per line. Press Enter after each item. Do not combine separate skills into a comma-separated list.</p>'
+        '<p>Keep multi-word skills together on the same line.</p>'
+        '<div class="rf-example-grid">'
+        '<div><div class="rf-example-title"><span class="rf-example-icon rf-correct" aria-hidden="true">✓</span>Correct</div>'
+        '<div class="rf-example-content">AWS&#10;Java&#10;Project Management&#10;Microsoft Power BI</div></div>'
+        '<div><div class="rf-example-title"><span class="rf-example-icon rf-incorrect" aria-hidden="true">×</span>Incorrect</div>'
+        '<div class="rf-example-content">AWS, Java, Project Management, Microsoft Power BI</div></div>'
+        '</div></div>', unsafe_allow_html=True,
+    )
+
+
 def _ui89_requisition_help(fields="job description and notes"):
-    st.caption(
-        f"**Choose a saved requisition** to automatically fill available {fields}. "
-        "**Or leave the dropdown at None** to enter job details manually. "
-        "You can edit any populated text field. Switching requisitions replaces the associated job fields."
+    from html import escape
+    st.markdown(
+        '<div class="rf-guidance"><div class="rf-choice-grid">'
+        '<div class="rf-choice"><strong>Use a saved requisition</strong>'
+        f'Choose a job to automatically fill available {escape(fields)}.</div>'
+        '<div class="rf-choice"><strong>Enter details manually</strong>'
+        'Leave the dropdown at None and paste or type the job details.</div></div>'
+        '<p class="rf-guidance-foot"><strong>All populated text fields are editable.</strong> Switching requisitions replaces the associated job fields.</p></div>',
+        unsafe_allow_html=True,
     )
 
 
 def _ui89_requisition_status(selected, mapping):
     if selected == "None" or not selected:
-        st.markdown("**Manual entry:** Paste or type your job details below. No saved requisition is required.")
+        st.markdown('<div class="rf-plain-hint"><strong>Manual entry:</strong> Paste or type your job details below. No saved requisition is required.</div>', unsafe_allow_html=True)
     elif selected in mapping:
-        st.markdown("**Saved requisition selected.** Review the fields below for saved job details. You can edit or add information as needed.")
+        st.markdown('<div class="rf-plain-hint"><strong>Saved requisition selected.</strong> Review the fields below for saved job details. You can edit or add information as needed.</div>', unsafe_allow_html=True)
     else:
-        st.markdown("**Requisition unavailable in the current list.** Verify the details below or enter them manually.")
+        st.markdown('<div class="rf-plain-hint"><strong>Requisition unavailable in the current list.</strong> Verify the details below or enter them manually.</div>', unsafe_allow_html=True)
 
 
 def _ui89_field_status(key, selected="None", mapping=None, source_key=None):
@@ -8910,8 +8995,11 @@ def _ui89_qa_status(prefix):
               bool(str(st.session_state.get(f"{prefix}_a{i}", "") or "").strip())) for i in range(1, 6)]
     count = sum(q or a for q, a in pairs)
     complete = sum(q and a for q, a in pairs)
-    st.caption(f"**{count}/5 entries started · {complete} complete question/answer pairs.** "
-               "Enter additional candidate screening questions and their answers, if available.")
+    st.markdown(
+        f'<div class="rf-guidance"><p><strong>{count}/5 entries started · {complete} complete question/answer pairs.</strong></p>'
+        '<p>Enter additional candidate screening questions and their answers, if available.</p></div>',
+        unsafe_allow_html=True,
+    )
 
 
 def _ui89_upload_hint():
@@ -8933,17 +9021,21 @@ def _ui90_fannie_saved_details(selected, mapping):
               ("Spotlight call transcript", "spotlight_transcript"))
     available = [label for label, key in fields if str(row.get(key, "") or "").strip()]
     missing = [label for label, key in fields if not str(row.get(key, "") or "").strip()]
+    from html import escape
+    lines = []
     if available:
-        st.markdown("**Available in the saved requisition:** " + "; ".join(available) + ".")
+        lines.append('<p><strong>Available in the saved requisition:</strong> ' + escape('; '.join(available)) + '.</p>')
     if missing:
-        st.caption("**Not available in the saved requisition:** " + "; ".join(missing) + ". You can add these details manually if needed.")
+        lines.append('<p><strong>Not available in the saved requisition:</strong> ' + escape('; '.join(missing)) + '. You can add these details manually if needed.</p>')
+    if lines:
+        st.markdown('<div class="rf-guidance">' + ''.join(lines) + '</div>', unsafe_allow_html=True)
 
 
 def _ui90_action_hint(conversion=False):
     if conversion:
-        st.markdown("**Ready to convert?** Click the button below to create the Word document.")
+        st.markdown('<div class="rf-action-hint"><strong>Ready to convert?</strong> Click the button below to create the Word document.</div>', unsafe_allow_html=True)
     else:
-        st.markdown("**Ready to generate?** Click the button below to create the formatted submission.")
+        st.markdown('<div class="rf-action-hint"><strong>Ready to generate?</strong> Click the button below to create the formatted submission.</div>', unsafe_allow_html=True)
 
 
 def fannie_mae_app():
@@ -8955,7 +9047,7 @@ def fannie_mae_app():
         API_KEY = render_ai_api_configuration("fannie")
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
         Candidate_Name = st.text_input(
             "Candidate Name (as it should appear on the Fannie submission)",
             key="fm_name",
@@ -8969,7 +9061,7 @@ def fannie_mae_app():
             LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="fm_link")
 
     with st.container(border=True):
-        st.subheader("2. Supplier technical interview")
+        _ui92_section_heading(2, 'Supplier technical interview')
         _ui89_qa_status('fm')
         with st.expander("Questions and answers (up to five)", expanded=False):
             # Row 1
@@ -8998,7 +9090,7 @@ def fannie_mae_app():
             Answer_5 = row5_c2.text_area("Answer 5", height=68, key="fm_a5")
 
     with st.container(border=True):
-        st.subheader('3. Requisition details')
+        _ui92_section_heading(3, 'Requisition details')
 
         # v70: Fannie requisitions come exclusively from the dedicated private
         # Fieldglass Jobs workbook. The selected row auto-populates the authoritative
@@ -9045,28 +9137,28 @@ def fannie_mae_app():
         _ui89_requisition_status(selected_req, req_mapping)
         _ui90_fannie_saved_details(selected_req, req_mapping)
 
-        st.caption("**Job description:** " + _ui89_field_status('fm_jd', selected_req, req_mapping, 'description'))
+        _ui92_field_line('Job description', _ui89_field_status('fm_jd', selected_req, req_mapping, 'description'))
         Job_Description = st.text_area(
             "1. Official Job Description (Paste generic JD here):", 
             height=150, 
             key="fm_jd"
         )
 
-        st.caption('**Fieldglass chat notes:** ' + _ui89_field_status('fm_notes', selected_req, req_mapping, 'chat_messages'))
+        _ui92_field_line('Fieldglass chat notes', _ui89_field_status('fm_notes', selected_req, req_mapping, 'chat_messages'))
         Chat_Notes = st.text_area(
             "2. Fieldglass Chat Notes (Optional - Overrides JD):", 
             height=100, 
             key="fm_notes"
         )
 
-        st.caption('**Spotlight call transcript:** ' + _ui89_field_status('fm_trans', selected_req, req_mapping, 'spotlight_transcript'))
+        _ui92_field_line('Spotlight call transcript', _ui89_field_status('fm_trans', selected_req, req_mapping, 'spotlight_transcript'))
         Call_Transcript = st.text_area(
             "3. Spotlight Call Transcript (Optional - Highest Priority):", 
             height=100, 
             key="fm_trans"
         )
 
-        st.caption('**Additional recruiting context:** ' + _ui89_field_status('fm_additional_context'))
+        _ui92_field_line('Additional recruiting context', _ui89_field_status('fm_additional_context'))
         with st.expander('Additional recruiting context', expanded=False):
             Additional_Context = st.text_area(
                 "4. Additional Recruiting Context & Notes (Optional):",
@@ -9074,7 +9166,7 @@ def fannie_mae_app():
                 help="Manager meeting notes, feedback, candidate-confirmed clarifications or other relevant context. Identify source/date when known. Review or clear candidate-specific notes before changing candidates."
             )
     with st.container(border=True):
-        st.subheader('4. Original resume')
+        _ui92_section_heading(4, 'Original resume')
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="fm_res")
 
@@ -18767,7 +18859,7 @@ def freddie_mac_app():
     # ================================================================
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
 
         Candidate_Name = st.text_input(
             "Candidate Name (as it should appear on the Freddie Mac submission)",
@@ -18857,7 +18949,7 @@ def freddie_mac_app():
         # ================================================================
 
     with st.container(border=True):
-        st.subheader('2. Requisition details')
+        _ui92_section_heading(2, 'Requisition details')
 
         # Freddie ONLY: private authenticated connection to the VNDLY/API
         # Google Sheet. Fannie/Deloitte/other client sheet logic remains untouched.
@@ -19145,14 +19237,14 @@ def freddie_mac_app():
                 if snapshot_lines:
                     st.markdown("\n\n".join(snapshot_lines))
 
-        st.caption("Job description: " + _ui89_field_status('fred_jd', selected_req, req_mapping, 'desc'))
+        _ui92_field_line('Job description', _ui89_field_status('fred_jd', selected_req, req_mapping, 'desc'))
         Job_Description = st.text_area(
             "1. Official VNDLY Job Description:",
             height=150,
             key="fred_jd",
         )
 
-        st.caption('VNDLY / MSP notes' + ": " + _ui89_field_status('fred_notes', selected_req, req_mapping, 'notes'))
+        _ui92_field_line('VNDLY / MSP notes', _ui89_field_status('fred_notes', selected_req, req_mapping, 'notes'))
         with st.expander('VNDLY / MSP notes', expanded=False):
             MSP_Notes = st.text_area(
                 "2. VNDLY / MSP Notes (Optional):",
@@ -19160,7 +19252,7 @@ def freddie_mac_app():
                 key="fred_notes",
             )
 
-        st.caption('Spotlight call transcript' + ": " + _ui89_field_status('fred_trans', selected_req, req_mapping, 'transcript'))
+        _ui92_field_line('Spotlight call transcript', _ui89_field_status('fred_trans', selected_req, req_mapping, 'transcript'))
         with st.expander('Spotlight call transcript', expanded=False):
             Call_Transcript = st.text_area(
                 "3. Spotlight Call Transcript "
@@ -19171,7 +19263,7 @@ def freddie_mac_app():
 
         # Internal Notes remain recruiter context. They are visible/editable so the
         # recruiter knows exactly what context is being supplied to the analyzer.
-        st.caption('Internal recruiting notes' + ": " + _ui89_field_status('fred_internal_notes', selected_req, req_mapping, 'internal_notes'))
+        _ui92_field_line('Internal recruiting notes', _ui89_field_status('fred_internal_notes', selected_req, req_mapping, 'internal_notes'))
         with st.expander('Internal recruiting notes', expanded=False):
             Internal_Notes = st.text_area(
                 "4. Internal Notes (Optional - Recruiter Context):",
@@ -19349,7 +19441,7 @@ def freddie_mac_app():
     # ================================================================
 
     with st.container(border=True):
-        st.subheader("3. Supplier vetting questions")
+        _ui92_section_heading(3, 'Supplier vetting questions')
 
         vetting_questions = req_analysis.get(
             "supplier_vetting_questions",
@@ -19430,8 +19522,8 @@ def freddie_mac_app():
         # ================================================================
 
     with st.container(border=True):
-        st.subheader("4. Candidate-confirmed clarifications")
-        st.caption(_ui89_field_status("fred_candidate_clarifications"))
+        _ui92_section_heading(4, 'Candidate-confirmed clarifications')
+        _ui92_field_line('Candidate-confirmed clarifications', _ui89_field_status('fred_candidate_clarifications'))
         with st.expander("Candidate follow-up answers (optional)", expanded=False):
             st.caption(
                 "Paste direct candidate follow-up answers or recruiter-verified candidate facts "
@@ -19454,7 +19546,7 @@ def freddie_mac_app():
             # ================================================================
 
     with st.container(border=True):
-        st.subheader('5. Original resume')
+        _ui92_section_heading(5, 'Original resume')
         Reorder_Freddie_Bullets = st.checkbox(
             "Prioritize role-relevant work-history bullets (Freddie Mac only)",
             value=False, key="fred_reorder_verified_bullets",
@@ -21620,7 +21712,7 @@ def peraton_app():
         API_KEY = render_ai_api_configuration("peraton")
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
         per_name_col1, per_name_col2 = st.columns(2)
         with per_name_col1:
             Candidate_First_Name = st.text_input(
@@ -21634,7 +21726,7 @@ def peraton_app():
             )
 
     with st.container(border=True):
-        st.subheader("2. Supplier technical interview")
+        _ui92_section_heading(2, 'Supplier technical interview')
         _ui89_qa_status('per')
         with st.expander("Questions and answers (up to five)", expanded=False):
     
@@ -21664,7 +21756,7 @@ def peraton_app():
             Answer_5 = row5_c2.text_area("Answer 5", height=68, key="per_a5")
 
     with st.container(border=True):
-        st.subheader('3. Requisition details')
+        _ui92_section_heading(3, 'Requisition details')
         selected_per_req, per_req_mapping = render_bullhorn_formatter_job_selector(
             "Peraton", "per_req_selector", "per_jd",
             "🔍 Select a Peraton Requisition (Type to search):",
@@ -21672,7 +21764,7 @@ def peraton_app():
         Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="per_jd")
 
     with st.container(border=True):
-        st.subheader('4. Original resume')
+        _ui92_section_heading(4, 'Original resume')
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="per_res")
 
@@ -22177,7 +22269,7 @@ def capital_one_app():
         API_KEY = render_ai_api_configuration("capital_one")
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
         Candidate_Name = st.text_input(
             "Candidate Name (as it should appear on the Capital One submission)",
             key="co_name",
@@ -22218,7 +22310,7 @@ def capital_one_app():
             former_co_val = "N"
 
     with st.container(border=True):
-        st.subheader("2. Supplier technical interview")
+        _ui92_section_heading(2, 'Supplier technical interview')
         _ui89_qa_status('co')
         with st.expander("Questions and answers (up to five)", expanded=False):
     
@@ -22248,7 +22340,7 @@ def capital_one_app():
             Answer_5 = row5_c2.text_area("Answer 5", height=68, key="co_a5")
 
     with st.container(border=True):
-        st.subheader('3. Requisition details')
+        _ui92_section_heading(3, 'Requisition details')
         selected_co_req, co_req_mapping = render_bullhorn_formatter_job_selector(
             "Capital One", "co_req_selector", "co_jd",
             "🔍 Select a Capital One Requisition (Type to search):",
@@ -22256,7 +22348,7 @@ def capital_one_app():
         Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="co_jd")
 
     with st.container(border=True):
-        st.subheader('4. Original resume')
+        _ui92_section_heading(4, 'Original resume')
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="co_res")
 
@@ -22620,7 +22712,7 @@ def adusa_app():
         API_KEY = render_ai_api_configuration("adusa")
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
         Candidate_Name = st.text_input(
             "Candidate Name (as it should appear on the ADUSA submission)",
             key="ad_name",
@@ -22656,7 +22748,7 @@ def adusa_app():
             former_adusa_val = "N"
 
     with st.container(border=True):
-        st.subheader("2. Supplier technical interview")
+        _ui92_section_heading(2, 'Supplier technical interview')
         _ui89_qa_status('ad')
         with st.expander("Questions and answers (up to five)", expanded=False):
     
@@ -22686,7 +22778,7 @@ def adusa_app():
             Answer_5 = row5_c2.text_area("Answer 5", height=68, key="ad_a5")
 
     with st.container(border=True):
-        st.subheader('3. Requisition details')
+        _ui92_section_heading(3, 'Requisition details')
         selected_ad_req, ad_req_mapping = render_bullhorn_formatter_job_selector(
             "ADUSA", "ad_req_selector", "ad_jd",
             "🔍 Select an ADUSA Requisition (Type to search):",
@@ -22694,7 +22786,7 @@ def adusa_app():
         Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="ad_jd")
 
     with st.container(border=True):
-        st.subheader('4. Original resume')
+        _ui92_section_heading(4, 'Original resume')
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="ad_res")
 
@@ -23016,7 +23108,7 @@ def cbre_app():
         API_KEY = render_ai_api_configuration("cbre")
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
         Candidate_Name = st.text_input(
             "Candidate Name (as it should appear on the CBRE submission)",
             key="cb_name",
@@ -23053,7 +23145,7 @@ def cbre_app():
             former_cbre_val = "N"
 
     with st.container(border=True):
-        st.subheader("2. Supplier technical interview")
+        _ui92_section_heading(2, 'Supplier technical interview')
         _ui89_qa_status('cb')
         with st.expander("Questions and answers (up to five)", expanded=False):
     
@@ -23083,7 +23175,7 @@ def cbre_app():
             Answer_5 = row5_c2.text_area("Answer 5", height=68, key="cb_a5")
 
     with st.container(border=True):
-        st.subheader('3. Requisition details')
+        _ui92_section_heading(3, 'Requisition details')
         selected_cb_req, cb_req_mapping = render_bullhorn_formatter_job_selector(
             "CBRE", "cb_req_selector", "cb_jd",
             "🔍 Select a CBRE Requisition (Type to search):",
@@ -23091,7 +23183,7 @@ def cbre_app():
         Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="cb_jd")
 
     with st.container(border=True):
-        st.subheader('4. Original resume')
+        _ui92_section_heading(4, 'Original resume')
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="cb_res")
 
@@ -23683,7 +23775,7 @@ def bnsf_app():
         API_KEY = render_ai_api_configuration("bnsf")
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
         Candidate_Name = st.text_input(
             "Candidate Name (as it should appear on the BNSF submission)",
             key="bn_name",
@@ -23724,7 +23816,7 @@ def bnsf_app():
             former_bnsf_val = "N"
 
     with st.container(border=True):
-        st.subheader("2. Supplier technical interview")
+        _ui92_section_heading(2, 'Supplier technical interview')
         _ui89_qa_status('bn')
         with st.expander("Questions and answers (up to five)", expanded=False):
     
@@ -23754,7 +23846,7 @@ def bnsf_app():
             Answer_5 = row5_c2.text_area("Answer 5", height=68, key="bn_a5")
 
     with st.container(border=True):
-        st.subheader('3. Requisition details')
+        _ui92_section_heading(3, 'Requisition details')
         selected_bn_req, bn_req_mapping = render_bullhorn_formatter_job_selector(
             "BNSF", "bn_req_selector", "bn_jd",
             "🔍 Select a BNSF Requisition (Type to search):",
@@ -23762,7 +23854,7 @@ def bnsf_app():
         Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="bn_jd")
 
     with st.container(border=True):
-        st.subheader('4. Original resume')
+        _ui92_section_heading(4, 'Original resume')
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="bn_res")
 
@@ -24102,7 +24194,7 @@ def dallas_generic_app():
         API_KEY = render_ai_api_configuration("dallas")
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
         Candidate_Name = st.text_input(
             "Candidate Name (as it should appear on the Dallas Generic submission)",
             key="dg_name",
@@ -24127,7 +24219,7 @@ def dallas_generic_app():
             remote_val = Remote_or_Onsite
 
     with st.container(border=True):
-        st.subheader("2. Supplier technical interview")
+        _ui92_section_heading(2, 'Supplier technical interview')
         _ui89_qa_status('dg')
         with st.expander("Questions and answers (up to five)", expanded=False):
     
@@ -24157,12 +24249,12 @@ def dallas_generic_app():
             Answer_5 = row5_c2.text_area("Answer 5", height=68, key="dg_a5")
 
     with st.container(border=True):
-        st.subheader('3. Requisition details')
-        st.caption("Manual entry · Paste or edit the job description and manager notes below.")
+        _ui92_section_heading(3, 'Requisition details')
+        st.markdown('<div class="rf-guidance"><p><strong>Manual entry:</strong> Paste or edit the job description and manager notes below.</p></div>', unsafe_allow_html=True)
         Job_Description_Notes_etc = st.text_area("Paste JD, Manager Notes, etc. here:", height=200, key="dg_jd")
 
     with st.container(border=True):
-        st.subheader('4. Original resume')
+        _ui92_section_heading(4, 'Original resume')
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="dg_res")
 
@@ -26813,7 +26905,7 @@ def deloitte_app():
         API_KEY = render_ai_api_configuration("deloitte")
 
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
         col1, col2 = st.columns(2)
         with col1:
             Legal_Name = st.text_input("Candidate Legal Name", key="del_legal")
@@ -26823,7 +26915,7 @@ def deloitte_app():
             Time_Off = st.text_input("Upcoming Scheduled Time off", key="del_toff")
 
     with st.container(border=True):
-        st.subheader('2. Requisition details')
+        _ui92_section_heading(2, 'Requisition details')
 
         # v69: Deloitte requisitions now come from Bullhorn Jobs - Formatter Data.
         # Skills Matrix is parsed directly from the selected JD, eliminating the
@@ -26877,31 +26969,22 @@ def deloitte_app():
                 st.session_state.get("del_jd", "")
             )
 
-        st.caption("Job description: " + _ui89_field_status('del_jd', selected_req, req_mapping, 'description'))
+        _ui92_field_line('Job description', _ui89_field_status('del_jd', selected_req, req_mapping, 'description'))
         Job_Description = st.text_area(
             "1. Official Job Description (Paste generic JD here):",
             height=150,
             key="del_jd",
             on_change=refresh_deloitte_matrix_from_jd,
         )
-        st.caption('Additional notes' + ": " + _ui89_field_status('del_notes'))
+        _ui92_field_line('Additional notes', _ui89_field_status('del_notes'))
         with st.expander('Additional notes', expanded=False):
             Chat_Notes = st.text_area("2. Notes (Optional - Overrides JD):", height=100, key="del_notes")
-        st.caption("Skills matrix: " + _ui89_field_status("del_skills") + ". Editing the JD refreshes the matrix from its explicit Skills Matrix section. Review or manually edit the matrix afterward.")
-        st.markdown(
-            "**Enter one skill or competency per line. Press Enter after each item.** "
-            "Do not combine separate skills into a comma-separated list. "
-            "Keep multi-word skills together on the same line."
-        )
-        st.caption(
-            "**Correct (four separate lines):**  \n"
-            "AWS  \nJava  \nProject Management  \nMicrosoft Power BI\n\n"
-            "**Incorrect (all on one line):** AWS, Java, Project Management, Microsoft Power BI"
-        )
+        _ui92_field_line('Skills matrix', _ui89_field_status('del_skills'))
+        _ui92_matrix_guide()
         Skills_Matrix = st.text_area("3. Skills Matrix:", height=100, key="del_skills")
 
     with st.container(border=True):
-        st.subheader('3. Original resume')
+        _ui92_section_heading(3, 'Original resume')
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="del_res")
 
@@ -29554,7 +29637,7 @@ def navy_federal_app():
     # CANDIDATE INFORMATION
     # ================================================================
     with st.container(border=True):
-        st.subheader("1. Candidate information")
+        _ui92_section_heading(1, 'Candidate information')
 
         col1, col2 = st.columns(2)
 
@@ -29591,7 +29674,7 @@ def navy_federal_app():
         # NAVY FEDERAL REQUISITION
         # ================================================================
     with st.container(border=True):
-        st.subheader('2. Requisition details')
+        _ui92_section_heading(2, 'Requisition details')
 
         # v69: Navy Federal requisitions now come from Bullhorn Jobs - Formatter Data.
         options, req_mapping = _bullhorn_formatter_requisition_options("Navy Federal")
@@ -29628,14 +29711,14 @@ def navy_federal_app():
             else {}
         )
 
-        st.caption("Job description: " + _ui89_field_status('navy_jd', selected_req, req_mapping, 'description'))
+        _ui92_field_line('Job description', _ui89_field_status('navy_jd', selected_req, req_mapping, 'description'))
         Job_Description = st.text_area(
             "1. Official Fieldglass Job Description:",
             height=175,
             key="navy_jd",
         )
 
-        st.caption('Internal recruiting notes' + ": " + _ui89_field_status('navy_internal_notes'))
+        _ui92_field_line('Internal recruiting notes', _ui89_field_status('navy_internal_notes'))
         with st.expander('Internal recruiting notes', expanded=False):
             Internal_Notes = st.text_area(
                 "2. Internal Notes (Optional - Recruiter Context):",
@@ -29647,7 +29730,7 @@ def navy_federal_app():
         # FILE UPLOAD
         # ================================================================
     with st.container(border=True):
-        st.subheader('3. Original resume')
+        _ui92_section_heading(3, 'Original resume')
         _ui89_upload_hint()
 
         resume_file = st.file_uploader(
