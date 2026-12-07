@@ -1,3 +1,4 @@
+# v88: standard Deloitte tenure-scope and recovery correction; scoped non-Fannie/Freddie QA refinements.
 # v87: non-Fannie/Freddie production regression repairs; based directly on v86.
 # v86 production QA corrections: reviewed non-Fannie/Freddie clients only; based directly on v84.
 # v84 Freddie source completeness, skill evidence consistency, priority-preserving audit and comments QA.
@@ -4237,7 +4238,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v87"
+_FORMATTER_BUILD_VERSION = "v88"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4778,7 +4779,7 @@ def notify_formatter_usage(
         body_lines.extend(["", "FREDDIE TAILORING / VNDLY QA DETAILS:",
                            json.dumps(state["freddie_qa_details"], ensure_ascii=False, indent=2, default=str)])
     if state.get("v86_qa_details"):
-        body_lines.extend(["", "V87 PRODUCTION QA DETAILS:", json.dumps(state["v86_qa_details"], ensure_ascii=False, indent=2, default=str)])
+        body_lines.extend(["", "V88 PRODUCTION QA DETAILS:", json.dumps(state["v86_qa_details"], ensure_ascii=False, indent=2, default=str)])
     if warnings:
         body_lines.extend(["", "WARNINGS RECORDED DURING THIS RUN:"])
         for index, warning in enumerate(warnings, start=1):
@@ -6403,7 +6404,7 @@ _V86_STRUCTURED = {'dallas generic', 'bnsf', 'capital one', 'cbre'}
 
 
 def _v86_imperative_issues(payload, keys):
-    return [f"{key} starts with an imperative rather than demonstrated experience" for key in keys if re.match(r"^\s*(?:apply|support|develop|manage|build|implement|administer|deliver|resolve|design|coordinate|perform|lead|execute|provide)\b", str(payload.get(key, '')), re.I)]
+    return [f"{key} starts with an imperative rather than demonstrated experience" for key in keys if re.match(r"^\s*(?:(?:apply|support|develop|manage|build|implement|administer|deliver|resolve|design|coordinate|perform|lead|execute|provide)\b|engineer\s+(?=\.net\b|enterprise\s+|cloud\s+|software\s+|web\s+|scalable\s+|secure\s+))", str(payload.get(key, '')), re.I)]
 
 
 def _v86_record(client, key, value):
@@ -6836,7 +6837,7 @@ def _v87_repair_missing_skill_proposals(payload, timeline, raw_text, client_labe
     but missing/malformed numeric proposals. Never assign the role-span ceiling
     automatically. No new skills, references, summaries, employers, or tools.
     """
-    result=dict(payload or {}); pending=[]; keys={}
+    result=dict(payload or {}); pending=[]; keys={}; inventory_only=[]
     for i in range(1,count+1):
         if not str(result.get(f'SKILL{i}','') or '').strip():continue
         proposed=str(result.get(f'YEARS{i}','') or '').strip()
@@ -6845,10 +6846,15 @@ def _v87_repair_missing_skill_proposals(payload, timeline, raw_text, client_labe
         trial=dict(result);trial[f'YEARS{i}']='' # calculate ceiling without guessing a proposal
         detail={};_v87_bound_skill_dates(trial,i,timeline,raw_text,detail)
         if not detail.get('accepted') or 'dated_tenure_ceiling_years' not in detail:continue
+        if all(re.match(r'^\s*(?:environment|environments|technologies|technical environments?|technical stack|tech stack|technology stack)\s*:',str(r.get('source_evidence','')),re.I) for r in detail['accepted']) and not str(result.get(f'SKILL{i}_TENURE_QUOTE','') or '').strip():
+            inventory_only.append(i)
+            continue
         pending.append({'row':i,'skill':result[f'SKILL{i}'],'maximum_years':detail['dated_tenure_ceiling_years'],'evidence':detail['accepted']})
         keys[f'YEARS{i}']=''
-    if not pending:return result
-    audit={'attempted_rows':[r['row'] for r in pending],'recovered':{},'unresolved':[]}
+    audit={'attempted_rows':[r['row'] for r in pending],'recovered':{},'unresolved':[],'skipped_inventory_only_rows':inventory_only}
+    if not pending:
+        if inventory_only:_v86_record(client_label,'missing_tenure_proposal_repair',audit)
+        return result
     try:
         prompt=("Estimate ONLY the missing skill-duration proposals below from the verified source excerpts and role dates. "
                 "A role span is an upper bound, not proof of continuous technology use. Do not assume the candidate used a technology for the whole role. "
@@ -6920,9 +6926,11 @@ def _v86_verify_skill_dates(payload, timeline, raw_text, client, count=4, matrix
                     recency='current' if any(e[2]=='current' for e in ends) else str(max(e[0] for e in ends))
                     value=f'Not specified, {recency}'
         result[f'YEARS{i}']=value
+        if not detail.get('verified_years') and detail.get('accepted') and all(re.match(r'^\s*(?:environment|environments|technologies|technical environments?|technical stack|tech stack|technology stack)\s*:',str(r.get('source_evidence','')),re.I) for r in detail['accepted']):
+            detail['duration_context']='Dated technology inventory establishes exposure in this role, not a separately quantified duration.'
         detail.update({'displayed_years':value,'original_proposal':original})
         audit.append(detail)
-        if issue:issues.append(f'{label}: {issue}')
+        if issue:issues.append(f'{label}: '+(detail.get('duration_context') or issue))
         if detail.get('rejected') and not issue:
             issues.append(f'{label}: rejected reference(s) excluded; displayed duration uses accepted dated evidence only.')
     _v86_record(client,'skill_tenure',audit)
@@ -24366,153 +24374,180 @@ def deloitte_clean_summary_style(value):
     return _modern_summary_clean_text(value)
 
 
+# v88: standard Deloitte only. Explicit skill tenure is not a career-total claim.
+_DELOITTE_V88_YEARS = re.compile(r"(?<![\w])(?:(?:over|more than|approximately|about|nearly|at least)\s+)?(?P<num>\d{1,2})(?P<plus>\+)?\s+(?:years?|yrs?)\b", re.I)
+
+
+def _deloitte_v88_tenure_scope(tail):
+    """Extract the quantified phrase, preserving internal technology punctuation."""
+    text = str(tail or '').strip()
+    # A following independent expertise clause is not part of the duration.
+    text = re.split(r'[;!?\n]|\.(?=\s|$)|\b(?:including|alongside|complemented by)\b|\band\s+(?:(?:over|approximately|about)\s+)?\d{1,2}\+?\s+years?\b',text,maxsplit=1,flags=re.I)[0]
+    text = re.split(r'(?<=experience)\s+and\s+(?=[^,;]{1,100}\bexpertise\b)',text,maxsplit=1,flags=re.I)[0]
+    text = _normalize_source_match(text).strip(' ,')
+    text = re.sub(r'^(?:(?:of|in|with|as|experience|hands-on|direct|professional|total|overall)\s+)+','',text).strip()
+    text = re.sub(r'\s+experience$','',text).strip()
+    if text in {'experience','professional experience','total experience','overall experience'}:return ''
+    return text
+
+
+def _deloitte_v88_scope_tokens(text):
+    """Comparison only. Ignore conjunctions; preserve technical identifiers."""
+    return [t for t in re.findall(r'[a-z0-9][a-z0-9+#.-]*',_normalize_source_match(text)) if t not in {'and','or','the','a','an','of','in','with','across','within','for','to','on','experience','hands-on'}]
+
+
+def _deloitte_v88_tenure_supported(value, match, raw_text, source_total):
+    """Distinguish explicit overall and skill-specific duration. Compare within
+    the same source claim, not against other jobs, JD text, or unrelated skills.
+    A literal scope may omit conjunctions or source modifiers but not add terms.
+    """
+    phrase=f"{match.group('num')}{match.group('plus') or ''} years"
+    overall=bool(source_total and _normalize_source_match(phrase)==_normalize_source_match(source_total))
+    scope=_deloitte_v88_tenure_scope(value[match.end():])
+    if not scope:return overall
+    tokens=_deloitte_v88_scope_tokens(scope)
+    if len(tokens)<2:return False
+    def ordered_subset(needle,haystack):
+        it=iter(haystack)
+        return all(any(x==t for x in it) for t in needle)
+    for line in str(raw_text or '').splitlines():
+        for ref in _DELOITTE_V88_YEARS.finditer(line):
+            if (ref.group('num'),ref.group('plus') or '')!=(match.group('num'),match.group('plus') or ''):continue
+            qualifier=_normalize_source_match(ref.group().split(ref.group('num'),1)[0]).strip()
+            requested=_normalize_source_match(match.group().split(match.group('num'),1)[0]).strip()
+            if qualifier and qualifier!=requested and not (qualifier in {'over','more than','at least'} and requested in {'','at least'}):continue
+            source_scope=_deloitte_v88_tenure_scope(line[ref.end():])
+            if source_scope and ordered_subset(tokens,_deloitte_v88_scope_tokens(source_scope)):return True
+            # Preserve an explicitly stated overall professional domain named
+            # immediately before the source total (e.g. Engineering Systems Leader
+            # with 15+ years of experience). Do not use this for a different number
+            # or a generated skill-specific administration/development claim.
+            if overall and re.match(r'\s+of\s+[^,;]{1,100}\bexperience\b',value[match.end():],re.I) and re.match(r'\s+of\s+experience\b',line[ref.end():],re.I):
+                declared_role=re.sub(r'\bwith\s*$','',line[:ref.start()],flags=re.I).strip()
+                # Require exact adjacent scope words within the source role identity.
+                if not re.search(r'\b(?:administration|development|implementation|configuration|testing|programming|deployment)\b',scope,re.I) and re.search(r'(?<![\w])'+re.escape(scope)+r'(?![\w])',_normalize_source_match(declared_role)):
+                    return True
+    return False
+
+
 def deloitte_summary_style_issues(summary_data, raw_text):
-    """
-    Deterministically enforce the v28 Deloitte summary rules without rewriting
-    candidate facts. These checks are intentionally about style/years precision;
-    the resume remains the factual source of truth in the generation prompt.
-    """
+    """Standard Deloitte: keep style checks and distinguish literal scoped tenure."""
     issues = []
     source_years_claim = deloitte_extract_source_total_experience_claim(raw_text)
-
-    for idx in range(1, 6):
-        key = f"SUMMARY{idx}"
-        value = deloitte_clean_summary_style(summary_data.get(key, ""))
-        summary_data[key] = value
-
+    for idx in range(1,6):
+        key=f'SUMMARY{idx}'
+        value=deloitte_clean_summary_style(summary_data.get(key,''))
+        summary_data[key]=value
         if not value:
-            issues.append(f"{key} is blank")
-            continue
-
-        for pattern, label in _DELOITTE_SUMMARY_PROHIBITED_PATTERNS:
-            if re.search(pattern, value, flags=re.IGNORECASE):
-                issues.append(f"{key} contains prohibited phrasing: {label}")
-
-        # Deloitte summary bullets must describe demonstrated history, not make
-        # future-tense sales promises about what the candidate "will" do.
-        if re.match(r"^\s*will\b", value, flags=re.IGNORECASE):
-            issues.append(f"{key} starts with future-tense sales language")
-
-        # Total career-years claims are permitted only in SUMMARY1 and only when
-        # the source resume explicitly states the same total-years phrase.
-        total_years_matches = re.findall(
-            r"\b(\d{1,2}\+?\s+years?)\s+(?:of\s+)?(?:total\s+|overall\s+|professional\s+|progressive\s+|progressive\s+professional\s+)?experience\b",
-            value,
-            flags=re.IGNORECASE,
-        )
-        # Any years phrase in SUMMARY1 is treated as a career-total claim because
-        # that bullet is the only Deloitte bullet allowed to state overall tenure.
-        # This catches formulations such as "6+ years as an SAP consultant" too.
-        summary1_years_matches = (
-            re.findall(r"\b(\d{1,2}\+?\s+years?)\b", value, flags=re.IGNORECASE)
-            if idx == 1 else []
-        )
-        years_matches = summary1_years_matches or total_years_matches
-        if years_matches:
-            if idx != 1:
-                issues.append(f"{key} contains a total-years experience claim outside SUMMARY1")
-            elif not source_years_claim:
-                issues.append(f"{key} invents/recalculates total career years not explicitly stated in the resume")
-            else:
-                normalized_source = re.sub(r"\s+", " ", source_years_claim.casefold()).strip()
-                for claim in years_matches:
-                    normalized_claim = re.sub(r"\s+", " ", claim.casefold()).strip()
-                    if normalized_claim != normalized_source:
-                        issues.append(
-                            f"{key} changes the source-stated total experience from "
-                            f"'{source_years_claim}' to '{claim}'"
-                        )
-
+            issues.append(f'{key} is blank');continue
+        for pattern,label in _DELOITTE_SUMMARY_PROHIBITED_PATTERNS:
+            if re.search(pattern,value,flags=re.I):issues.append(f'{key} contains prohibited phrasing: {label}')
+        if re.match(r'^\s*will\b',value,re.I):issues.append(f'{key} starts with future-tense sales language')
+        if idx==1:
+            for m in _DELOITTE_V88_YEARS.finditer(value):
+                if not _deloitte_v88_tenure_supported(value,m,raw_text,source_years_claim):
+                    issues.append(f'{key} contains an unverified or ambiguous tenure claim: {m.group()}')
+        else:
+            # Preserve the standard Deloitte convention: career/skill experience
+            # duration belongs in the anchor or matrix, not repeated in other bullets.
+            if re.search(r'\b\d{1,2}\+?\s+years?\s+(?:of\s+)?(?:total\s+|overall\s+|professional\s+|progressive\s+|progressive\s+professional\s+)?experience\b',value,re.I):
+                issues.append(f'{key} contains a total-years experience claim outside SUMMARY1')
     return issues
 
 
+def _deloitte_v88_strip_ambiguous_anchor_tenure(payload, raw_text):
+    """Only remove an unsupported numerical modifier in a simple grammatical
+    construction; never substitute a different number or invent a skill. Check
+    the entire resulting draft again before accepting it.
+    """
+    data=dict(payload or {})
+    value=str(data.get('SUMMARY1','') or '')
+    source_total=deloitte_extract_source_total_experience_claim(raw_text)
+    for m in reversed(list(_DELOITTE_V88_YEARS.finditer(value))):
+        if _deloitte_v88_tenure_supported(value,m,raw_text,source_total):continue
+        before,after=value[:m.start()],value[m.end():]
+        # Only remove years-of following a conventional with/has/including
+        # construction. This preserves the remaining expertise wording.
+        scope=_deloitte_v88_tenure_scope(after)
+        # Do not merely remove years from an unrelated/unsupported technology.
+        # Require a literal scope elsewhere in the original, or a generic
+        # overall-experience statement backed by a stated career total.
+        if scope:
+            if not re.search(r'(?<![\w])'+re.escape(scope)+r'(?![\w])',_normalize_source_match(raw_text)):continue
+        elif not source_total:continue
+        if re.search(r'\b(?:with|has|including|and)\s+$',before,re.I) and re.match(r'\s+of\s+\S',after,re.I):
+            tail=re.sub(r'^\s+of\s+','',after,count=1,flags=re.I)
+            tail=re.sub(r'^(?:(?:total|overall|professional)\s+)+(?=experience\b)','',tail,flags=re.I)
+            if re.fullmatch(r'experience\s*[.]?',tail,re.I) and re.search(r'\bwith\s+$',before,re.I):
+                value=re.sub(r'\s+with\s+$','',before,flags=re.I)+('.' if tail.endswith('.') else '')
+            elif re.match(r'experience\b',tail,re.I) or re.search(r'\bexperience\b',tail.split(',')[0],re.I):
+                value=before+tail
+            elif re.match(r'hands-on\s+',tail,re.I):
+                value=before+re.sub(r'^hands-on\s+','hands-on experience in ',tail,count=1,flags=re.I)
+            else:
+                value=before+'experience in '+tail
+        elif re.search(r'\b(?:with|has)\s+$',before,re.I) and re.match(r'\s+(?:in|as|with)\s+\S',after,re.I):
+            value=before+'experience'+after
+        elif re.search(r'\bfor\s+$',before,re.I) and re.match(r'^\s*(?:[,.;]|$)',after):
+            value=re.sub(r'\s+for\s+$','',before,flags=re.I)+after
+    data['SUMMARY1']=deloitte_clean_summary_style(value)
+    return data
+
+
 def deloitte_repair_summary_style(client, models_to_try, summary_data, raw_text, job_description, notes):
+    """Repair only rejected standard Deloitte bullets; keep matrix/evidence intact.
+    Safe removal of ambiguous numerical modifiers avoids retrying a false tenure
+    mismatch. A genuinely incomplete or unvalidated summary still fails visibly.
     """
-    Repair only the five generated Deloitte summary bullets when deterministic
-    style/years checks fail. Skills Matrix values are intentionally left untouched.
-    """
-    issues = deloitte_summary_style_issues(summary_data, raw_text)
-    if not issues:
-        return summary_data
-
-    source_years_claim = deloitte_extract_source_total_experience_claim(raw_text)
-    years_instruction = (
-        f'The resume explicitly states total experience as "{source_years_claim}". '
-        f'If SUMMARY1 uses a total-years claim, use exactly "{source_years_claim}" and do not alter it.'
-        if source_years_claim
-        else 'The resume does NOT explicitly state a total career-years figure. Omit any total-years claim from SUMMARY1.'
-    )
-
-    draft = {f"SUMMARY{i}": summary_data.get(f"SUMMARY{i}", "") for i in range(1, 6)}
-    repair_prompt = f"""
-You are revising five Deloitte submission-summary bullets for style and factual precision only.
-Do NOT change the Skills Matrix. Do NOT add candidate facts that are not supported by the resume.
-
-The previous draft failed these deterministic checks:
-- """ + "\n- ".join(issues) + f"""
-
-STRICT RULES:
-- Return EXACTLY five non-empty strings: SUMMARY1 through SUMMARY5.
-- One concise sentence per bullet.
-- SUMMARY1 may use the candidate's first name. SUMMARY2-SUMMARY5 should not use the candidate's name or pronouns.
-- Use factual, evidence-first recruiter language. Prefer concrete technologies, implementations, responsibilities, and delivery stages over adjectives or sales copy.
-- NEVER use: progressive, brings, possesses, proven, proven track record, results-driven, seasoned, adept at, uniquely qualified, strong background, highly experienced, excellent fit, immediate value, or "will deliver" language.
-- Do not use future-tense promises about what the candidate will do.
-- Do not claim complexity, scale, leadership, architecture, business impact, or authority unless the resume directly supports it.
-- {years_instruction}
-- Do not independently calculate total career years from employment dates.
-- Exact Job Description terminology may be used only when the resume independently supports the same candidate skill/experience.
-- Keep the bullets tightly aligned to the role, but never turn a JD requirement into a candidate claim unless the resume proves it.
-
-Previous draft:
-{json.dumps(draft, ensure_ascii=False)}
-
-Official Job Description:
-{job_description}
-
-Notes:
-{notes}
-
-Resume:
-{raw_text}
-
-Return ONLY valid JSON in this exact structure:
-{{
-  "SUMMARY1": "",
-  "SUMMARY2": "",
-  "SUMMARY3": "",
-  "SUMMARY4": "",
-  "SUMMARY5": ""
-}}
-"""
-
-    last_error = None
+    original=dict(summary_data or {})
+    issues=deloitte_summary_style_issues(original,raw_text)
+    if not issues:return original
+    candidate=_deloitte_v88_strip_ambiguous_anchor_tenure(original,raw_text)
+    remaining=deloitte_summary_style_issues(candidate,raw_text)
+    audit={'initial_issues':issues,'initial_anchor':original.get('SUMMARY1',''),'attempts':[]}
+    if not remaining:
+        audit.update({'resolution':'removed ambiguous numerical modifier','final_anchor':candidate.get('SUMMARY1','')})
+        _v86_record('Deloitte','summary_validation',audit)
+        return candidate
+    source_total=deloitte_extract_source_total_experience_claim(raw_text)
+    current=candidate
+    last_error='; '.join(remaining)
     for attempt in range(3):
-        current_model = models_to_try[min(attempt, len(models_to_try) - 1)]
+        affected={x.split(' ',1)[0] for x in remaining}
+        keys={f'SUMMARY{i}':'' for i in range(1,6)}
+        draft={k:current.get(k,'') for k in keys}
+        prompt=f"""Revise the five standard Deloitte submission-summary bullets using the original resume as the only candidate evidence.
+Only change rejected bullets: {', '.join(sorted(affected))}. Preserve the other bullets exactly. Do not change skills or any historical content.
+Checks to resolve: {json.dumps(remaining,ensure_ascii=False)}
+Use one concise factual sentence per bullet, without list markers. SUMMARY1 may use the candidate first name; SUMMARY2-5 must not use names or pronouns. Avoid progressive, brings, possesses, proven, seasoned, results-driven, adept at, strong background, highly experienced, excellent fit, immediate value, or future sales promises. Preserve real source-supported metrics and specific expertise.
+IMPORTANT: For any rejected bullet, omit numerical years/duration claims entirely; leave the actual expertise wording. Do not replace a skill-specific duration with overall career years, or invent a number. Keep supported existing years in an unchanged accepted bullet. The source-stated total career tenure (if any) is {source_total or 'not stated'}.
+Prior draft: {json.dumps(draft,ensure_ascii=False)}
+Role description (requirements only): {job_description}
+Manager notes (requirements only): {notes}
+Original candidate resume: {raw_text}
+Return ONLY valid JSON:
+{json.dumps(keys,ensure_ascii=False)}
+"""
         try:
-            response = client.models.generate_content(
-                model=current_model,
-                contents=repair_prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json")
-            )
-            repaired = repair_and_load_json(response.text)
-            for idx in range(1, 6):
-                key = f"SUMMARY{idx}"
-                summary_data[key] = deloitte_clean_summary_style(repaired.get(key, ""))
-
-            remaining = deloitte_summary_style_issues(summary_data, raw_text)
+            response=client.models.generate_content(model=models_to_try[min(attempt,len(models_to_try)-1)],contents=prompt,config=types.GenerateContentConfig(response_mime_type='application/json'))
+            repaired=repair_and_load_json(response.text)
+            trial=dict(current)
+            for k in affected:
+                if k in keys and str(repaired.get(k,'') or '').strip():trial[k]=deloitte_clean_summary_style(repaired[k])
+            trial=_deloitte_v88_strip_ambiguous_anchor_tenure(trial,raw_text)
+            remaining=deloitte_summary_style_issues(trial,raw_text)
+            audit['attempts'].append({'attempt':attempt+1,'issues':remaining,'anchor':trial.get('SUMMARY1','')})
             if not remaining:
-                return summary_data
-            last_error = RuntimeError("; ".join(remaining))
+                audit.update({'resolution':'targeted summary repair','final_anchor':trial.get('SUMMARY1','')})
+                _v86_record('Deloitte','summary_validation',audit)
+                return trial
+            current=trial;last_error='; '.join(remaining)
         except Exception as exc:
-            last_error = exc
-            if attempt < 2:
-                time.sleep(1 + attempt)
-
-    raise RuntimeError(
-        "Deloitte summary style guardrail could not produce a safe five-bullet summary: "
-        + str(last_error or "unknown validation error")
-    )
+            last_error=str(exc);audit['attempts'].append({'attempt':attempt+1,'error':last_error})
+    audit['resolution']='unresolved'
+    _v86_record('Deloitte','summary_validation',audit)
+    notify_formatter_diagnostic('Deloitte','WARNING','Standard Deloitte summary validation could not be completed; see rejected anchor and checks.',raw_text=raw_text,technical_details=json.dumps(audit,ensure_ascii=False,default=str))
+    raise RuntimeError('Deloitte summary validation could not produce a safe five-bullet summary: '+last_error)
 
 
 # ====================================================================
@@ -26939,7 +26974,7 @@ def deloitte_app():
                                 source_years_instruction = (
                                     f'The resume explicitly states total experience as "{source_total_experience}". '
                                     f'If SUMMARY1 uses a total-years statement, use exactly "{source_total_experience}". '
-                                    'Do not convert it to a different number or add/remove a plus sign.'
+                                    'Do not convert the overall career figure to a different number or add/remove a plus sign. This does not prohibit a separately source-stated skill-specific tenure with its original scope.'
                                     if source_total_experience
                                     else 'The resume does not explicitly state a total career-years figure. '
                                          'Do NOT calculate one from employment dates and do NOT include a total-years claim in SUMMARY1.'
@@ -26966,7 +27001,7 @@ def deloitte_app():
                                 ========================
                                 Return exactly five distinct summary strings mapped to SUMMARY1 through SUMMARY5.
 
-                                - SUMMARY1 (Anchor): Use the candidate's FIRST NAME. State their actual role/expertise and the strongest resume-supported match to the primary requirement. {source_years_instruction} Use only the exact total career-years claim here, or omit years entirely. Put any explicitly supported skill-specific tenure in the skills matrix rather than SUMMARY1.
+                                - SUMMARY1 (Anchor): Use the candidate's FIRST NAME. State their actual role/expertise and the strongest resume-supported match to the primary requirement. {source_years_instruction} Distinguish overall career tenure from explicitly quantified skill-specific tenure. A skill-specific years statement is allowed in SUMMARY1 only when the same quantity and scope are stated in the resume; use the original scoped wording, not the overall career total. Otherwise omit the number and keep the expertise. Put skill-specific estimates in the skills matrix, not SUMMARY1.
                                 - SUMMARY2 (Most Relevant Evidence): No pronouns or candidate name. Start with a concrete factual verb. Name the current/most recent employer only when useful and describe the most directly relevant implementation/configuration work from the resume.
                                 - SUMMARY3 (Execution): No pronouns or candidate name. Use concrete evidence such as requirements, configuration, integrations, testing, migration, cutover, go-live, hypercare, troubleshooting, or other delivery stages actually shown in the resume. Do not add vague claims of complexity, scale, or impact unless the resume states them.
                                 - SUMMARY4 (Secondary Expertise): No pronouns or candidate name. Highlight another role-relevant technology, process, architecture, or methodology using factual resume evidence. Do NOT start with "Possesses".
@@ -26981,7 +27016,7 @@ def deloitte_app():
                                 - NEVER use "brings", "possesses", "proven", "proven track record", "results-driven", "seasoned", "adept at", "uniquely qualified", "strong background", "highly experienced", "excellent fit", "immediate value", or "will deliver" language.
                                 - Do not use future-tense sales promises.
                                 - Do not say the candidate is a perfect/1:1 match.
-                                - Do not independently calculate total career years from dated work history. Use an explicitly stated source total exactly as written, or omit the total-years claim.
+                                - Do not independently calculate total career years from dated work history. Use an explicitly stated source total exactly as written, or omit it. Never attach the overall career figure to a narrower technology; explicitly scoped source tenure is separate.
                                 - Do not inflate verbs or authority. Use "architected", "led", "owned", "managed", "expert", "advanced", or similar high-authority wording only when the resume directly supports it.
                                 - Avoid vague adjectives such as "complex", "extensive", "deep", or "strong" unless the resume itself makes and supports that characterization.
                                 - Never mention physical location, onsite/hybrid status, visa status, or other logistics in the summary.
