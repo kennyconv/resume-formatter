@@ -1,3 +1,4 @@
+# v91: Deloitte Skills Matrix UI guidance; one competency per line, with examples. No processing changes.
 # v90: UI-only readability, compact action buttons, screening guidance and visible Fannie requisition fields.
 # v89: UI-only modernization; v88 generation, validation, document and email workflows retained.
 # v88: standard Deloitte tenure-scope and recovery correction; scoped non-Fannie/Freddie QA refinements.
@@ -4270,7 +4271,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v90"
+_FORMATTER_BUILD_VERSION = "v91"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -26887,6 +26888,16 @@ def deloitte_app():
         with st.expander('Additional notes', expanded=False):
             Chat_Notes = st.text_area("2. Notes (Optional - Overrides JD):", height=100, key="del_notes")
         st.caption("Skills matrix: " + _ui89_field_status("del_skills") + ". Editing the JD refreshes the matrix from its explicit Skills Matrix section. Review or manually edit the matrix afterward.")
+        st.markdown(
+            "**Enter one skill or competency per line. Press Enter after each item.** "
+            "Do not combine separate skills into a comma-separated list. "
+            "Keep multi-word skills together on the same line."
+        )
+        st.caption(
+            "**Correct (four separate lines):**  \n"
+            "AWS  \nJava  \nProject Management  \nMicrosoft Power BI\n\n"
+            "**Incorrect (all on one line):** AWS, Java, Project Management, Microsoft Power BI"
+        )
         Skills_Matrix = st.text_area("3. Skills Matrix:", height=100, key="del_skills")
 
     with st.container(border=True):
