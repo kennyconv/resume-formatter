@@ -1,3 +1,4 @@
+# v94: UI-only spacing refinement across shared guidance, statuses, action hints and section-adjacent alerts.
 # v93: UI-only removal of decorative left-side blue accents from guidance and action hints.
 # v92: UI-only visual refinement: accessible guidance, section headings, field statuses and Deloitte example panels.
 # v91: Deloitte Skills Matrix UI guidance; one competency per line, with examples. No processing changes.
@@ -155,6 +156,44 @@ st.markdown("""
         .rf-choice-grid, .rf-example-grid { grid-template-columns: minmax(0,1fr); gap: .65rem; }
         .rf-guidance, .rf-matrix-guide { padding: .65rem .75rem; }
         .rf-section-heading h3 { font-size: 1.12rem !important; }
+    }
+
+    /* v94: consistent vertical rhythm without changing native widget layout. */
+    :root {
+        --rf-space-xs: .25rem;
+        --rf-space-sm: .5rem;
+        --rf-space-md: .75rem;
+    }
+    /* Custom HTML blocks otherwise sit flush against the next native widget. */
+    .rf-guidance {
+        margin-block: var(--rf-space-xs) var(--rf-space-md);
+    }
+    .rf-guidance p + p { margin-top: var(--rf-space-xs) !important; }
+    .rf-guidance .rf-guidance-foot { margin-top: var(--rf-space-sm) !important; }
+    .rf-plain-hint { margin-block: 0 var(--rf-space-sm); }
+    /* Keep a status close to its own input, not the preceding field. */
+    .rf-field-line { margin-block: 0 var(--rf-space-xs); }
+    .rf-matrix-guide { margin-block: var(--rf-space-xs) var(--rf-space-md); }
+    .rf-action-hint { margin-block: var(--rf-space-xs) var(--rf-space-sm); }
+
+    /* The main selector's divider needs less whitespace than a major page break. */
+    .stApp .block-container [data-testid="stElementContainer"]:has([data-testid="stSelectbox"])
+        + [data-testid="stElementContainer"] [data-testid="stMarkdownContainer"] > hr {
+        margin-block: var(--rf-space-md) !important;
+    }
+
+    /* Keep native alerts below numbered headings legible but less bulky.
+       In particular, the Freddie vetting guidance should not hug its heading.
+       Scope to adjacent section-heading/alert pairs, not general QA alerts. */
+    .stApp .block-container [data-testid="stElementContainer"]:has(.rf-section-heading)
+        + [data-testid="stElementContainer"]:has([data-testid="stAlert"]) {
+        padding-top: var(--rf-space-sm);
+    }
+    .stApp .block-container [data-testid="stElementContainer"]:has(.rf-section-heading)
+        + [data-testid="stElementContainer"] [data-testid="stAlert"] [data-baseweb="notification"],
+    .stApp .block-container [data-testid="stElementContainer"]:has(.rf-section-heading)
+        + [data-testid="stElementContainer"] [data-testid="stAlert"]:not(:has([data-baseweb="notification"])) [data-testid="stAlertContainer"] {
+        padding-block: .65rem !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -4315,7 +4354,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v93"
+_FORMATTER_BUILD_VERSION = "v94"
 
 
 def _formatter_source_filename(raw_text=""):
