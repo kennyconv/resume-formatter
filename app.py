@@ -1,3 +1,4 @@
+# v95: scoped academic/source ownership corrections and actionable submission review.
 # v94: UI-only spacing refinement across shared guidance, statuses, action hints and section-adjacent alerts.
 # v93: UI-only removal of decorative left-side blue accents from guidance and action hints.
 # v92: UI-only visual refinement: accessible guidance, section headings, field statuses and Deloitte example panels.
@@ -3783,6 +3784,8 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
                     school, degree, blocks, raw_text=raw_text
                 )
             )
+            if str(client_name).casefold() in _V86_REVIEWED and not generic_education_ok:
+                generic_education_ok = bool(_v95_academic_components_context(school, degree, blocks))
             education_context_ok = freddie_education_ok or generic_education_ok
             if school and not _source_supports_display_value(school, blocks) and not education_context_ok:
                 raise RuntimeError(
@@ -4354,7 +4357,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v94"
+_FORMATTER_BUILD_VERSION = "v95"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4975,6 +4978,8 @@ def notify_formatter_diagnostic(
     """
     config = _formatter_diagnostic_config()
     if config is None:
+        if str(severity).upper() == 'WARNING':
+            _record_formatter_run_warning(client_name,message,technical_details=technical_details)
         return
 
     client = str(client_name or "Resume Formatter").strip() or "Resume Formatter"
@@ -6759,6 +6764,12 @@ def _v86_education_status(item, raw_text):
             if 0<=j<len(lines) and degree in _normalize_source_match(lines[j]):
                 # Do not bridge another school, role or heading.
                 hits.append(' '.join(lines[k] for k in sorted((i,j))))
+    if not hits and ';' in str(item.get('Degree','')):
+        context=_v95_academic_components_context(item.get('School',''),item.get('Degree',''),blocks)
+        if context:
+            primary=str(item.get('Degree','')).split(';',1)[0].strip()
+            primary_status,primary_evidence=_v86_education_status(dict(item,Degree=primary),raw_text)
+            return primary_status, primary_evidence or context
     if not hits:
         return '', ''
     now=_formatter_today_eastern()
@@ -7051,7 +7062,9 @@ def _v86_verify_skill_dates(payload, timeline, raw_text, client, count=4, matrix
             issues.append(f'{label}: rejected reference(s) excluded; displayed duration uses accepted dated evidence only.')
     _v86_record(client,'skill_tenure',audit)
     if issues:
-        st.warning('Review the skills experience fields before submission. Unverified durations are marked Not specified; rejected references were excluded from calculations.')
+        # v95: final review identifies only unresolved displayed fields; diagnostics retain rejected evidence.
+        if not _formatter_active_run(client):
+            st.warning('Review the skills experience fields before submission.')
         notify_formatter_diagnostic(client,'WARNING','One or more skill durations or references require review; unsupported durations are not specified and rejected references are excluded.',raw_text=raw_text,technical_details='\n'.join(issues))
     return result
 
@@ -7118,6 +7131,8 @@ def _resilient_source_fidelity_fallback(data, raw_text, client_name, strict_erro
                     school, degree, blocks, raw_text=raw_text
                 )
             )
+            if str(client_name).casefold() in _V86_REVIEWED and not generic_education_ok:
+                generic_education_ok = bool(_v95_academic_components_context(school, degree, blocks))
             education_context_ok = freddie_education_ok or generic_education_ok
             school_ok = (
                 (not school)
@@ -7417,6 +7432,11 @@ def enforce_source_fidelity(data, raw_text, client_name="Resume Formatter", inte
             raw_text=raw_text,
             technical_details="\n".join(diagnostic_lines[:32]),
         )
+        if str(client_name).casefold() in _V86_REVIEWED and not intermediate_only:
+            _v86_record(client_name, 'source_review_details', list(dict.fromkeys(str(x).strip() for x in warnings if str(x).strip())))
+            if any(re.search(r'unsupported|unverified|unverifiable|omitted',x,re.I) for x in diagnostic_lines) and not any(re.search(r'unsupported education item omitted|unverifiable certification omitted|unsupported (?:AI bullet|company|title|environment)|unverified date text removed|inventory ownership unverified|unsupported/increased date precision removed',x,re.I) for x in diagnostic_lines):
+                st.info('Compare the recovered work history and credentials against the original resume before submitting.')
+            return recovered
         if intermediate_only:
             st.warning("⚠️ Deloitte intermediate extraction review: original resume body is copied independently. Review generated summary and matrix; see QA email for details.")
             return recovered
@@ -10015,6 +10035,7 @@ def fannie_mae_app():
                         notify_formatter_diagnostic('Fannie Mae', 'WARNING', 'Fannie rendered job title completeness needs review.', raw_text=raw_text, uploaded_filename=resume_file.name, technical_details='\n'.join(title_issues))
                         st.warning('⚠️ One or more rendered job titles need manual review. See the QA email.')
 
+                    _v95_word_review('Fannie Mae', mapping, out_file)
                     notify_formatter_usage(
                         "Fannie Mae",
                         output_path=out_file,
@@ -21689,6 +21710,7 @@ FULL ORIGINAL RESUME
                         "submission package was not available."
                     )
 
+                _v95_word_review('Freddie Mac', mapping, out_file)
                 notify_formatter_usage(
                     "Freddie Mac",
                     output_path=out_file,
@@ -22077,6 +22099,7 @@ def peraton_app():
                     out_file = f"Submission_Peraton_{name.replace(' ', '_')}.docx"
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
 
+                    _v95_word_review('Peraton', mapping, out_file)
                     notify_formatter_usage(
                         "Peraton",
                         output_path=out_file,
@@ -22248,7 +22271,7 @@ STRICT RULES:
 - SUMMARY2 should use recent employer/project evidence when useful.
 - SUMMARY3 should use concrete execution/impact evidence supported by the resume.
 - SUMMARY4 should add another demonstrated role-relevant capability, not a salesy closer.
-- Preserve factual metrics only when they are supported by the resume/Q&A.
+- Preserve factual metrics only when they are supported by the resume/Q&A. Keep each metric with its original activity and scope, prioritize direct role relevance, and do not assign standalone project experience to an employer. Do not narrow a broad experience claim to a specialty.
 
 CURRENT DRAFT:
 {json.dumps(draft, ensure_ascii=False, indent=2)}
@@ -22300,6 +22323,414 @@ Return JSON only:
 # ====================================================================
 # --- 🟢 CLIENT APP 3: CAPITAL ONE 🟢 ---
 # ====================================================================
+# ====================================================================
+# v95: deterministic submission completion and recruiter-facing review.
+# ====================================================================
+def _v95_academic_components_context(school, degree, blocks):
+    """Allow a semicolon-joined degree + explicit minor/major/concentration only
+    when each component occurs in one local academic entry. Never join degrees.
+    """
+    parts = [x.strip() for x in str(degree or '').split(';')]
+    if len(parts) < 2 or not all(parts) or not _has_formal_academic_credential_signal(parts[0]):
+        return ''
+    if any(not re.match(r'^(?:minor|major|concentration|speciali[sz]ation|emphasis)\b', p, re.I) for p in parts[1:]):
+        return ''
+    sk = _normalize_source_match(clean_school(school))
+    if not sk:
+        return ''
+    keys = [_normalize_source_match(p) for p in parts]
+    for start, end in _education_section_ranges(blocks):
+        for i in range(start, end):
+            if sk not in _normalize_source_match(blocks[i].get('text', '')):
+                continue
+            for j in (i, i+1, i-1):
+                if not start <= j < end or keys[0] not in _normalize_source_match(blocks[j].get('text', '')):
+                    continue
+                lo, hi = min(i,j), max(i,j)+1
+                # Only the adjacent explicitly labeled components may extend the entry.
+                while hi < end and hi < max(i,j)+len(parts)+1:
+                    txt = _normalize_source_match(blocks[hi].get('text',''))
+                    if not any(k in txt for k in keys[1:]) or re.search(r'\b(?:university|college|institute|school)\b',txt) and not any(txt.startswith(k) for k in keys[1:]):
+                        break
+                    hi += 1
+                context = ' '.join(str(b.get('text','')) for b in blocks[lo:hi])
+                norm = _normalize_source_match(context)
+                if all(k in norm for k in keys):
+                    return context
+    return ''
+
+
+def _v95_project_sections(raw_text, experience):
+    """Partition only explicit standalone headings, never 'Project: name'.
+    Bare Projects is treated as standalone only after the final anchored role's
+    responsibilities, not between roles or inside a titled project subsection.
+    """
+    blocks = _source_blocks_for_text(raw_text)
+    if not blocks or not experience:
+        return raw_text, []
+    anchors = _resilient_role_anchors(experience, blocks)
+    valid = [a for a in anchors if a is not None]
+    if not valid or len(valid) != len(experience):
+        return raw_text, []
+    selected = set(); groups = []
+    separated_headings=set()
+    source_path=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw_text),{}).get('file_path','')
+    if str(source_path).lower().endswith('.docx'):
+        try:
+            paragraphs=docx.Document(source_path).paragraphs
+            for j,p in enumerate(paragraphs):
+                if re.fullmatch(r'projects\s*:?',p.text.strip(),re.I) and j and not paragraphs[j-1].text.strip():
+                    separated_headings.add(_normalize_source_match(p.text))
+        except Exception:pass
+    major = re.compile(r'(?:education|certifications?|certificates?|awards?|references?|technical skills|skills|professional summary|summary|professional experience|work experience|employment history|additional experience|earlier experience|publications?|community involvement)\s*:?', re.I)
+    explicit = re.compile(r'(?:personal|academic|independent|side|standalone|selected|technical|professional) projects\s*:?', re.I)
+    for i,b in enumerate(blocks):
+        text = str(b.get('text','')).strip()
+        if i in selected or b.get('is_list'):
+            continue
+        named = bool(explicit.fullmatch(text))
+        # Generic professional/technical/selected project headings can also be employer subsections.
+        if named and re.match(r'(?:selected|technical|professional) projects',text,re.I) and (i <= max(valid) or str(b.get('style','')).casefold() not in {'heading 1','title'}):
+            continue
+        bare = bool(re.fullmatch(r'projects\s*:?',text,re.I))
+        if not named and not bare:
+            continue
+        preceding = [a for a in valid if a < i]
+        if not preceding or i <= max(preceding)+2:
+            continue
+        if bare:
+            if i <= max(valid):
+                continue
+            if _normalize_source_match(text) not in separated_headings and str(b.get('style','')).casefold() not in {'heading 1','title'}:
+                continue
+            # Bare heading is ambiguous. Require a preceding explicit responsibilities
+            # block and a following non-list project title, as in the verified case.
+            if not any(re.fullmatch(r'responsibilities\s*:?',str(x.get('text','')).strip(),re.I) for x in blocks[max(preceding)+1:i]):
+                continue
+            if i+1 >= len(blocks) or len(str(blocks[i+1].get('text','')).strip())>180 or re.search(r'[.!?]$',str(blocks[i+1].get('text','')).strip()) or major.fullmatch(str(blocks[i+1].get('text','')).strip()):
+                continue
+        end = next((j for j in range(i+1,len(blocks)) if j in valid or (not blocks[j].get('is_list') and (major.fullmatch(str(blocks[j].get('text','')).strip()) or explicit.fullmatch(str(blocks[j].get('text','')).strip())))),len(blocks))
+        if end <= i+1:
+            continue
+        groups.append([dict(x) for x in blocks[i:end]])
+        selected.update(range(i,end))
+    if not groups:
+        return raw_text, []
+    kept = [dict(b,index=j) for j,b in enumerate(b for i,b in enumerate(blocks) if i not in selected)]
+    text = '\n'.join(b['text'] for b in kept if b.get('text'))
+    original = _SOURCE_FIDELITY_REGISTRY.get(_source_key(raw_text),{})
+    _SOURCE_FIDELITY_REGISTRY[_source_key(text)] = dict(original,blocks=kept)
+    return text, groups
+
+
+def _v95_capital_prepare_history(data, raw_text):
+    history_text, projects = _v95_project_sections(raw_text, data.get('Experience',[]) if isinstance(data,dict) else [])
+    if projects:
+        # Remove only exact project-owned items from the model's extracted role lists.
+        keys = {_normalize_source_match(_strip_list_marker_only(b['text'])) for group in projects for b in group}
+        kept_keys = {_normalize_source_match(_strip_list_marker_only(b['text'])) for b in _source_blocks_for_text(history_text)}
+        data = copy.deepcopy(data)
+        for role in data.get('Experience',[]):
+            bullets=role.get('Bullets',[])
+            if isinstance(bullets,str): bullets=bullets.splitlines()
+            role['Bullets']=[x for x in bullets if _normalize_source_match(_strip_list_marker_only(x)) not in keys-kept_keys]
+        _v86_record('Capital One','standalone_projects',[[b['text'] for b in group] for group in projects])
+    return data, history_text, projects
+
+
+def _v95_capital_company(role, index, roles, raw_text):
+    name = clean_company_name(role.get('Company',''))
+    blocks = _source_blocks_for_text(raw_text)
+    anchors = _resilient_role_anchors(roles,blocks)
+    a = anchors[index]
+    if a is None or anchors.count(a)!=1 or not name:
+        return name
+    # Exact qualifier immediately follows this employer in its own header only.
+    pattern = re.compile(re.escape(name)+r'\s*(\((?:part[ -]?time|full[ -]?time)\))',re.I)
+    for b in blocks[max(0,a-1):min(_next_distinct_anchor(index,anchors,len(blocks)),a+3)]:
+        if not b.get('is_list'):
+            match=pattern.search(str(b.get('text','')))
+            if match and not re.search(r'\((?:part[ -]?time|full[ -]?time)\)',name,re.I):
+                return name+' '+match.group(1)
+    return name
+
+
+def _v95_capital_location(value):
+    return re.sub(r'\s+\d{5}(?:-\d{4})?\s*$', '', str(value or '').strip()) if re.search(r',\s*[A-Za-z]{2}\s+\d{5}(?:-\d{4})?\s*$',str(value or '')) else value
+
+
+def _v95_clean_skill_label(value):
+    # Exact whole-word duplicate only; preserve other tools and skill labels.
+    m=re.fullmatch(r'(.+?)\s*\(([^(),]+)\)',str(value or ''))
+    if m and re.search(r'(?<!\w)'+re.escape(m[2].strip())+r'(?!\w)',m[1],re.I):
+        return m[1].strip()
+    return value
+
+
+def _v95_missing(value):
+    return str(value or '').strip().casefold() in {'','not specified','unknown','not verified','n/a','not available','unverified'}
+
+
+def _v95_skill_parts(value):
+    text=str(value or '').strip()
+    m=re.fullmatch(r'(.*?),\s*(current|(?:19|20)\d{2}|not specified|unknown|n/a)?',text,re.I)
+    return (m[1].strip(), (m[2] or '').strip()) if m else (text,'')
+
+
+def _v95_review_items(mapping, client, rendered_path=None, include_warnings=True):
+    """Inspect actual displayed fields. Optional empty rows are never issues."""
+    items=[]
+    def add(kind,label,action,**extra):
+        item=dict(kind=kind,label=label,action=action,**extra)
+        if item not in items: items.append(item)
+    if client=='Capital One':
+        for key,label in [('Location','Current location (city and state)'),('Start','Availability to start')]:
+            if key in mapping and _v95_missing(mapping[key]):
+                add('text',label,'Confirm this candidate information field.',key=key)
+        if mapping.get('Remote')=='Onsite/Hybrid':
+            add('onsite','Onsite/hybrid location','Confirm the location where the candidate can work onsite.',key='Remote')
+        for i in range(1,4):
+            school,degree=mapping.get(f'School{i}',''),mapping.get(f'Degree{i}','')
+            if not (school or degree): continue
+            label=' / '.join(x for x in [school,degree] if x)
+            if _v95_missing(mapping.get(f'DegreeStatus{i}')):
+                add('degree',label,'Confirm whether this degree was completed.',key=f'DegreeStatus{i}')
+            for field,description in [('School','school'),('Degree','degree')]:
+                if _v95_missing(mapping.get(f'{field}{i}')):
+                    add('text',label,f'Confirm the {description}.',key=f'{field}{i}')
+        for i in range(1,5):
+            label=mapping.get(f'SKILL{i}','')
+            if not label: continue
+            years,recency=_v95_skill_parts(mapping.get(f'YEARS{i}',''))
+            if _v95_missing(years) or _v95_missing(recency):
+                add('skill',label,'Confirm '+('years of experience and last-used year' if _v95_missing(years) and _v95_missing(recency) else 'years of experience' if _v95_missing(years) else 'the last-used year')+'.',key=f'YEARS{i}',years=years,recency=recency)
+        for key,val in mapping.items():
+            if re.fullmatch(r'Company\d+',key) and val:
+                idx=key[7:]
+                if _v95_missing(mapping.get('Dates'+idx)):
+                    add('text',val,'Confirm employment dates.',key='Dates'+idx)
+    elif rendered_path:
+        # Read output, not template defaults or extraction intermediates.
+        try:
+            doc=docx.Document(rendered_path)
+            for table in doc.tables:
+                mode=''
+                for row in table.rows:
+                    cells=[c.text.strip() for c in row.cells]
+                    low=' '.join(cells).casefold()
+                    if len(cells)==2 and re.match(r'^(?:current location|availability to start|interview availability)',cells[0],re.I) and _v95_missing(cells[1]):
+                        add('manual',cells[0],'Confirm and complete this candidate information field in the Word document.')
+                    if 'degree' in low and 'school' in low and 'completed' in low:
+                        mode='education';continue
+                    if ('skill/competency' in low and 'year' in low) or ('required skills' in low and 'years' in low):
+                        mode='years' if 'last used' in low else 'matrix';continue
+                    if mode=='education' and len(cells)>=3 and any(cells[:2]):
+                        if _v95_missing(cells[2]):
+                            add('manual',' / '.join(x for x in cells[:2] if x),'Confirm degree completion and enter Yes or No in the education table.')
+                        if any(_v95_missing(x) for x in cells[:2]):
+                            add('manual',' / '.join(x for x in cells[:2] if x),'Complete the missing school or degree in the education table.')
+                    elif mode in {'years','matrix'} and len(cells)>=2 and cells[0]:
+                        y,r=_v95_skill_parts(cells[1]) if mode=='years' else (cells[1],'')
+                        if _v95_missing(y): add('manual',cells[0],'Confirm years of experience and update the skills table.')
+                        if mode=='years' and _v95_missing(r): add('manual',cells[0],'Confirm the last-used year and update the skills table.')
+                        if mode=='matrix' and len(cells)>=3 and _v95_missing(cells[2]): add('manual',cells[0],'Confirm the companies where this skill was used and update the matrix.')
+            for key,val in (mapping or {}).items():
+                if re.fullmatch(r'Company\d+',key) and val and _v95_missing(mapping.get('Dates'+key[7:])):
+                    add('manual',val,'Confirm employment dates and update the work history.')
+        except Exception:
+            # Review UI must not block an otherwise successful Word output.
+            add('manual','Document review','Check the generated document against the original resume before submission.')
+    # Report missing generated fields only when a job or notes were supplied.
+    snapshot=_diagnostic_form_snapshot(client)
+    has_job=any(label in {'Job Description','Notes','Internal Notes','Spotlight / Call Transcript','Additional Recruiting Context & Notes'} and str(val).strip() for label,val in snapshot)
+    if has_job and mapping:
+        if 'SUMMARY' in mapping and client in {'Fannie Mae','Freddie Mac'} and _v95_missing(mapping['SUMMARY']):
+            add('manual','Resume summary','Complete the missing summary using verified candidate information.')
+        elif client!='Deloitte':
+            missing_summary=[key for key in ('SUMMARY1','SUMMARY2','SUMMARY3','SUMMARY4') if key in mapping and _v95_missing(mapping[key])]
+            if missing_summary:add('manual','Resume summary','Complete missing summary bullet(s): '+', '.join(key[7:] for key in missing_summary)+'.')
+        if client!='Deloitte':
+            missing_skills=[str(i) for i in range(1,5) if f'SKILL{i}' in mapping and _v95_missing(mapping[f'SKILL{i}'])]
+            if missing_skills:add('manual','Skills table','Review missing skill row(s): '+', '.join(missing_skills)+'. Add only verified skills if appropriate.')
+    if include_warnings:
+        state=_formatter_active_run(client) or {}
+        recorded=list(state.get('warnings',[]))
+        extra=state.get('v86_qa_details',{}).get('source_review_details',[])
+        if extra:recorded.append({'technical_details':'\n'.join(extra)})
+        for warning in recorded:
+            if str(warning.get('message','')).startswith('Deloitte intermediate extraction review'):
+                continue
+            detail=str(warning.get('technical_details',''))
+            for line in detail.splitlines():
+                line=line.strip()
+                if re.search(r'unsupported education item omitted|unverifiable certification omitted|unsupported (?:AI bullet|company|title|environment)|unverified date text removed|inventory ownership unverified|unsupported/increased date precision removed',line,re.I):
+                    label=line
+                    friendly=[(r'^Unsupported education item omitted in Submission Mode:\s*','Education entry not included: '),(r'^Unverifiable certification omitted:\s*','Certification not included: '),(r'unsupported AI bullet omitted:\s*','work-history item not included: '),(r'unsupported company removed:\s*','company name not included: '),(r'unsupported title removed:\s*','job title not included: '),(r'unverified date text removed:\s*','employment dates not included: '),(r'unsupported/increased date precision removed:\s*','employment dates need confirmation: '),(r'inventory ownership unverified; review source inventory manually\.?','technology inventory needs confirmation')]
+                    for pattern,replacement in friendly:label=re.sub(pattern,replacement,label,flags=re.I)
+                    add('manual',label,'Compare this item with the original resume and restore only verified information before submission.')
+            msg=str(warning.get('message',''))
+            if msg.startswith('Deloitte intermediate extraction review'):
+                continue
+            if re.search(r'summary/skills generation failed|summary generation failed',msg,re.I):
+                add('manual','Resume summary and skills','Complete the missing summary and skills using the original resume and job description.')
+            if 'No requested skills matrix entries' in msg:
+                add('manual','Skills matrix','Review the requested skills and add only candidate-supported entries.')
+            if re.search(r'(?:inventory|rendered job title).*manual review|could not verify degree|could not verify school name',msg,re.I) and not (extra and re.search(r'could not verify (?:degree|school name)',msg,re.I)) and not any(x['label']==msg for x in items):
+                add('manual',msg,'Review the corresponding source information before submission.')
+    return items
+
+
+def _v95_show_review(items, pdf=False):
+    if not items:return
+    with st.container(border=True):
+        st.markdown('**Items to review before submission**')
+        st.caption('Confirm the following information before submitting.' if pdf else 'Download the Word document and complete or verify the items below before submitting.')
+        for item in items:
+            import html
+            st.markdown('<p style="font-weight:650;overflow-wrap:anywhere">'+html.escape(str(item['label']))+'</p>',unsafe_allow_html=True)
+            st.write(item['action'])
+
+
+def _v95_word_review(client,mapping,out_file):
+    try:
+        items=_v95_review_items(mapping,client,out_file)
+        if items:
+            _v86_record(client,'submission_review_items',items)
+            _v95_show_review(items)
+    except Exception as exc:
+        _record_formatter_run_warning(client,'Submission review display could not finish.',str(exc))
+        st.info('The Word document is ready. Compare it with the original resume before submitting.')
+
+
+def _v95_capital_fingerprint(resume_file):
+    if resume_file is None:return ''
+    form=_diagnostic_form_snapshot('Capital One')
+    return hashlib.sha256((json.dumps(form,ensure_ascii=False,default=str)+'|'+str(resume_file.name)+'|'+hashlib.sha256(resume_file.getvalue()).hexdigest()).encode('utf-8')).hexdigest()
+
+
+def _v95_capital_render_doc(template,mapping,path,projects):
+    process_word_doc(template,mapping,path)
+    if projects:
+        doc=docx.Document(path)
+        for group in projects:
+            for i,block in enumerate(group):
+                p=doc.add_paragraph()
+                run=p.add_run(_strip_list_marker_only(block['text']))
+                run.bold=(i==0)
+                run.font.name='Times New Roman';run.font.size=Pt(12)
+                if block.get('is_list'):
+                    try:p.style=doc.styles['List Bullet']
+                    except KeyError:pass
+        doc.save(path)
+
+
+def _v95_capital_finalize(pending, mapping, corrections, remaining):
+    """Create each run in a private temporary directory. No stale PDF reuse."""
+    name=re.sub(r'[^\w.-]+','_',mapping.get('FullName','Candidate')).strip('._') or 'Candidate'
+    base='Submission_CapitalOne_'+name
+    with tempfile.TemporaryDirectory(prefix='rf_capital_final_') as tmp:
+        word=os.path.join(tmp,base+'.docx');pdf=os.path.join(tmp,base+'.pdf')
+        _v95_capital_render_doc(pending['template'],mapping,word,pending['projects'])
+        error=''
+        try:
+            profile='file://'+os.path.join(tmp,'lo_profile')
+            subprocess.run(['libreoffice','-env:UserInstallation='+profile,'--headless','--convert-to','pdf',word,'--outdir',tmp],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90)
+            if not os.path.isfile(pdf) or os.path.getsize(pdf)==0:raise RuntimeError('No PDF was produced')
+            with open(pdf,'rb') as f:
+                if f.read(5)!=b'%PDF-':raise RuntimeError('Invalid PDF output')
+        except Exception as exc:
+            error=str(exc)
+        output=word if error else pdf
+        with open(output,'rb') as f: payload=f.read()
+        _v86_record('Capital One','initial_submission_review',pending.get('items',[]))
+        _v86_record('Capital One','recruiter_confirmed_corrections',corrections)
+        _v86_record('Capital One','remaining_submission_review',remaining)
+        if error:
+            _record_formatter_run_warning('Capital One','PDF conversion failed; Word document supplied.',error)
+        # Attachment bytes captured synchronously before the temporary directory is removed.
+        notify_formatter_usage('Capital One',output_path=output,raw_text=pending['raw_text'],uploaded_filename=pending['filename'])
+        with open(word,'rb') as handle:
+            editable=handle.read() if remaining and not error else b''
+        return dict(data=payload,filename=os.path.basename(output),pdf=not error,remaining=remaining,editable=editable,editable_name=os.path.basename(word))
+
+
+def _v95_capital_result(resume_file):
+    key='_v95_capital_pending'
+    pending=st.session_state.get(key)
+    if not pending:return
+    if pending['fingerprint']!=_v95_capital_fingerprint(resume_file):
+        st.session_state.pop(key,None);_clear_formatter_run('Capital One');return
+    if 'result' not in pending:
+        items=pending['items']; mapping=copy.deepcopy(pending['mapping']); corrections=[];remaining=[];invalid=[]
+        submit=not items
+        if items:
+            with st.container(border=True):
+                _ui92_section_heading(5,'Review and complete submission')
+                st.markdown('**Resume processing completed.** Confirm the items below before creating the final PDF. Only enter verified candidate information; leave unknown values blank.')
+                with st.form('v95_capital_review_'+pending['run_id']):
+                    for i,item in enumerate(items):
+                        st.write(item['label']);st.caption(item['action'])
+                        field=item.get('key');old=mapping.get(field,'') if field else ''
+                        widget='v95_review_'+pending['run_id']+'_'+str(i)
+                        if item['kind']=='degree':
+                            answer=st.radio('Degree completed?', ['Unable to confirm','Yes','No'],key=widget,horizontal=True)
+                            new='' if answer=='Unable to confirm' else answer
+                        elif item['kind'] in {'text','onsite'}:
+                            new=st.text_input('Confirmed value (optional)',key=widget).strip()
+                            if item['kind']=='onsite' and new:new='Onsite/Hybrid - '+new
+                            if field=='Location' and new:new=_v95_capital_location(new)
+                        elif item['kind']=='skill':
+                            years,recency=item['years'],item['recency']
+                            if _v95_missing(years): years=st.text_input('Years of experience (e.g. 4+ years)',key=widget+'_years').strip()
+                            else: st.caption('Established duration: '+years)
+                            if _v95_missing(recency): recency=st.text_input('Year last used (YYYY or Current)',key=widget+'_year').strip()
+                            else: st.caption('Established recency: '+recency)
+                            valid_years=not years or bool(re.fullmatch(r'(?:\d{1,2}\+?\s+years?|<1 year)',years,re.I)) or years==item['years']
+                            valid_recency=not recency or recency.casefold()=='current' or (bool(re.fullmatch(r'(?:19|20)\d{2}',recency)) and int(recency)<=_formatter_current_year()) or recency==item['recency']
+                            if not (valid_years and valid_recency):
+                                new=old
+                                invalid.append(item['label'])
+                            else:
+                                new=(years or 'Not specified')+(', '+recency if recency else '')
+                                if _v95_missing(years) or _v95_missing(recency):remaining.append(item)
+                        else:
+                            remaining.append(item);continue
+                        if item['kind']!='skill' and not new:
+                            remaining.append(item)
+                            if item['kind']=='onsite':new=old
+                        if new!=old:
+                            mapping[field]=new
+                            corrections.append(dict(field=field,label=item['label'],original=old,confirmed=new,source='Recruiter confirmation' if new and not _v95_missing(new) else 'Left unresolved'))
+                    acknowledged=st.checkbox('I confirm that any values I entered are verified. I will review any unresolved items before submission.',key='v95_ack_'+pending['run_id'])
+                    clicked=st.form_submit_button('Generate Final PDF',type='primary')
+                    if clicked and not acknowledged:st.error('Please confirm the review acknowledgment first.')
+                    if clicked and invalid:st.error('Enter a valid duration and last-used year, or leave the unconfirmed value blank: '+', '.join(invalid))
+                    submit=clicked and acknowledged and not invalid
+        if submit:
+            try:
+                with st.spinner('Creating final submission...'):
+                    pending['result']=_v95_capital_finalize(pending,mapping,corrections,remaining)
+                # Drop raw and prepared data once the final file is available.
+                pending={k:pending[k] for k in ('fingerprint','run_id','result')}
+                st.session_state[key]=pending
+                st.rerun()
+            except Exception as exc:
+                st.error('Could not create the final submission. Your prepared information is retained; please retry.')
+                _record_formatter_run_warning('Capital One','Final document creation failed; retry available.',str(exc))
+                return
+    result=pending.get('result')
+    if result:
+        _v95_show_review(result['remaining'],pdf=True)
+        with st.container(border=True):
+            _ui89_result_heading()
+            st.download_button('⬇️ Download Generated PDF' if result['pdf'] else '⬇️ Download Generated Word Doc (PDF Failed)',data=result['data'],file_name=result['filename'],mime='application/pdf' if result['pdf'] else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',type='primary',use_container_width=False)
+        if result.get('editable'):
+            st.caption('If an unresolved item requires editing, use the Word copy, then convert the corrected document to PDF before submission.')
+            st.download_button('Download editable Word copy',data=result['editable'],file_name=result['editable_name'],mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',key='v95_editable_'+pending['run_id'])
+        if result['pdf']:st.success('PDF document is ready for download.')
+        else:st.warning('PDF conversion failed. A Word document is available instead.')
+
+
 def capital_one_app():
     TEMPLATE_FILENAME = "CapitalOne_Template.docx"
     st.subheader('Capital One Submission')
@@ -22394,6 +22825,8 @@ def capital_one_app():
 
     _ui90_action_hint()
     if st.button("🚀 Generate Capital One Submission", type="primary", use_container_width=False):
+        st.session_state.pop('_v95_capital_pending',None)
+        _clear_formatter_run('Capital One')
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -22406,7 +22839,8 @@ def capital_one_app():
             begin_formatter_run("Capital One")
             with st.spinner("Processing document and querying AI..."):
                 try:
-                    resume_path = f"temp_{resume_file.name}"
+                    source_tmp = tempfile.TemporaryDirectory(prefix='rf_capital_source_')
+                    resume_path = os.path.join(source_tmp.name, os.path.basename(resume_file.name))
                     with open(resume_path, "wb") as f:
                         f.write(resume_file.getbuffer())
 
@@ -22419,7 +22853,8 @@ def capital_one_app():
                     RULES:
                     1. Candidate Name: DO NOT infer or extract the candidate name. Capital One uses a recruiter-entered authoritative name field outside this extraction step. Return FullName as an empty string.
                     2. Company Name Cleaning: Display only the primary end-client/employer name that is explicitly supported by the resume. Remove trailing location text. When the resume explicitly labels an End Client/Client separately from a staffing/vendor company, use that stated client name. Do NOT guess or invent an end-client when the source does not identify one.
-                    3. Education: Extract School and Degree.
+                    3. Education: Extract School and Degree. Preserve separately listed minor or concentration with its own degree using a semicolon; do not combine different degrees.
+                    Standalone personal or academic project sections are not employer responsibilities; do not attach them to employment roles. Preserve employer-owned project subsections.
                     4. Experience: Company, Title, Bullets (LIST), Environment (String, optional), Dates.
                         - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Preserve named role subsection headings, project labels and short narrative context in their source order. For a table layout with dates/location in one cell and title / employer in another, pair only the same row/cell group. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
                         - For 'Dates', preserve the date precision from the original resume. If a role lists only years, return only those years (for example, "2018 - 2020"). NEVER invent January, "01", or any other month. If month + year are present, preserve them; mixed-precision ranges must stay mixed.
@@ -22476,13 +22911,14 @@ def capital_one_app():
                     # v64: recruiter-entered candidate name is authoritative.
                     if isinstance(data, dict):
                         data['FullName'] = ''
-                    data = enforce_source_fidelity(data, raw_text, 'Capital One')
+                    data, history_text, standalone_projects = _v95_capital_prepare_history(data, raw_text)
+                    data = enforce_source_fidelity(data, history_text, 'Capital One')
 
                     name = re.sub(r"\s+", " ", Candidate_Name.strip())
                     data['FullName'] = name
                     
                     mapping = {
-                        "FullName": name, "Location": Current_Location_City_ST, "Remote": remote_val,
+                        "FullName": name, "Location": _v95_capital_location(Current_Location_City_ST), "Remote": remote_val,
                         "Start": co_start,
                         "Certifications": data.get("Certifications", ""),
                         "FormerCapitalOne": former_co_val, "Links": LinkedIn_GitHub_Portfolio_Link,
@@ -22503,7 +22939,7 @@ def capital_one_app():
                     exp = data.get('Experience', [])
                     for i in range(1, max(7, len(exp)) + 1):
                         if i <= len(exp):
-                            mapping[f"Company{i}"] = clean_company_name(exp[i-1].get('Company', ''))
+                            mapping[f"Company{i}"] = _v95_capital_company(exp[i-1], i-1, exp, history_text)
                             mapping[f"Title{i}"] = clean_job_title(exp[i-1].get('Title', ''))
                             mapping[f"Bullets{i}"] = clean_bullets(exp[i-1].get('Bullets', []))
                             mapping[f"Environment{i}"] = exp[i-1].get('Environment', '')
@@ -22530,7 +22966,7 @@ def capital_one_app():
 
                             - SUMMARY1 (The Anchor): Start directly with a factual experience/expertise statement tied to the primary must-have. If the resume explicitly states a total-years figure, use that exact figure or omit total years. NEVER calculate total career years from employment dates. Do NOT start with Bring, Brings, Offers, or Possesses. Do NOT use the word "progressive".
                             - SUMMARY2 (The Alignment): Name the CURRENT or most recent employer when useful and describe the strongest recent resume-supported evidence relevant to this role.
-                            - SUMMARY3 (The Execution & Impact): Use concrete tools/methodologies and factual impact or scale only when explicitly supported by the resume/Q&A.
+                            - SUMMARY3 (The Execution & Impact): Use concrete tools/methodologies and factual impact or scale only when explicitly supported by the resume/Q&A. Prefer accomplishments directly relevant to the actual role; keep metrics tied to the original activity and scope. Do not narrow an overall tenure claim to a specific activity or attribute standalone projects to an employer.
                             - SUMMARY4 (Additional Evidence): Highlight another demonstrated, role-relevant capability from past execution. Do NOT make a Day 1 promise or predict future value.
 
                             ========================
@@ -22608,7 +23044,7 @@ def capital_one_app():
                             Resume:
                             {raw_text}
                             """
-                            v86_timeline = _v86_dated_timeline(exp, raw_text)
+                            v86_timeline = _v86_dated_timeline(exp, history_text)
                             summary_prompt = _v86_skill_prompt(summary_prompt, v86_timeline, 4)
                             time.sleep(2) 
                             summary_data = {}
@@ -22664,73 +23100,25 @@ def capital_one_app():
                             mapping["SUMMARY2"] = capital_one_clean_summary_style(summary_data.get("SUMMARY2", ""))
                             mapping["SUMMARY3"] = capital_one_clean_summary_style(summary_data.get("SUMMARY3", ""))
                             mapping["SUMMARY4"] = capital_one_clean_summary_style(summary_data.get("SUMMARY4", ""))
-                            mapping["SKILL1"] = _sanitize_ai_generated_text(summary_data.get("SKILL1", ""))
+                            mapping["SKILL1"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL1", "")))
                             mapping["YEARS1"] = _sanitize_ai_generated_text(summary_data.get("YEARS1", ""))
-                            mapping["SKILL2"] = _sanitize_ai_generated_text(summary_data.get("SKILL2", ""))
+                            mapping["SKILL2"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL2", "")))
                             mapping["YEARS2"] = _sanitize_ai_generated_text(summary_data.get("YEARS2", ""))
-                            mapping["SKILL3"] = _sanitize_ai_generated_text(summary_data.get("SKILL3", ""))
+                            mapping["SKILL3"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL3", "")))
                             mapping["YEARS3"] = _sanitize_ai_generated_text(summary_data.get("YEARS3", ""))
-                            mapping["SKILL4"] = _sanitize_ai_generated_text(summary_data.get("SKILL4", ""))
+                            mapping["SKILL4"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL4", "")))
                             mapping["YEARS4"] = _sanitize_ai_generated_text(summary_data.get("YEARS4", ""))
                         except Exception as e:
                             raise RuntimeError(f"Capital One tailoring failed; no incomplete submission was created. ({e})") from e
 
-                    # 1. Generate the .docx file first
-                    docx_file = f"Submission_CapitalOne_{name.replace(' ', '_')}.docx"
-                    process_word_doc(TEMPLATE_FILENAME, mapping, docx_file)
-                    
-                    # 2. Convert the .docx to .pdf using LibreOffice (Linux compatible)
-                    pdf_file = f"Submission_CapitalOne_{name.replace(' ', '_')}.pdf"
-                    
-                    try:
-                        subprocess.run([
-                            'libreoffice', '--headless', '--convert-to', 'pdf', 
-                            docx_file, '--outdir', os.getcwd()
-                        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    except Exception as e:
-                        st.error(f"⚠️ PDF Conversion failed: {e}. Ensure 'libreoffice' is in packages.txt.")
-                    
-                    # 3. Provide the PDF for download (fallback to docx if PDF fails to generate)
-                    qa_output_file = pdf_file if os.path.exists(pdf_file) else docx_file
-                    notify_formatter_usage(
-                        "Capital One",
-                        output_path=qa_output_file,
-                        raw_text=raw_text,
-                        uploaded_filename=resume_file.name,
-                    )
-
-                    if os.path.exists(pdf_file):
-                        with open(pdf_file, "rb") as file:
-                            with st.container(border=True):
-                                _ui89_result_heading()
-                                btn = st.download_button(
-                                    label="⬇️ Download Generated PDF",
-                                    data=file,
-                                    file_name=pdf_file,
-                                    mime="application/pdf",
-                                    type="primary", use_container_width=False
-                                )
-                        st.success(f"✅ Success! PDF Document is ready for download.")
-                    else:
-                        with open(docx_file, "rb") as file:
-                            with st.container(border=True):
-                                _ui89_result_heading()
-                                btn = st.download_button(
-                                    label="⬇️ Download Generated Word Doc (PDF Failed)",
-                                    data=file,
-                                    file_name=docx_file,
-                                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                    type="primary", use_container_width=False
-                                )
-                        st.warning("⚠️ Success, but PDF conversion failed. Provided Word Document instead.")
-
-                    # 4. Cleanup the temporary files
-                    try:
-                        os.remove(resume_path)
-                        if os.path.exists(docx_file):
-                            os.remove(docx_file)
-                    except:
-                        pass
+                    items = _v95_review_items(mapping, 'Capital One')
+                    st.session_state['_v95_capital_pending'] = {
+                        'fingerprint': _v95_capital_fingerprint(resume_file),
+                        'run_id': (_formatter_active_run('Capital One') or {}).get('run_id',str(time.time_ns())),
+                        'mapping': copy.deepcopy(mapping), 'items': items,
+                        'template': TEMPLATE_FILENAME, 'projects': standalone_projects,
+                        'raw_text': raw_text, 'filename': resume_file.name,
+                    }
 
                 except Exception as e:
                     notify_formatter_diagnostic(
@@ -22738,6 +23126,10 @@ def capital_one_app():
                         uploaded_filename=getattr(locals().get("resume_file"), "name", ""),
                     )
                     st.error(f"❌ Process Failed: {str(e)}")
+                finally:
+                    if 'source_tmp' in locals():
+                        source_tmp.cleanup()
+    _v95_capital_result(resume_file)
 
 
 # ====================================================================
@@ -23103,6 +23495,7 @@ def adusa_app():
                     out_file = f"Submission_ADUSA_{name.replace(' ', '_')}.docx"
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
 
+                    _v95_word_review('ADUSA', mapping, out_file)
                     notify_formatter_usage(
                         "ADUSA",
                         output_path=out_file,
@@ -23508,6 +23901,7 @@ def cbre_app():
                     out_file = f"Submission_CBRE_{name.replace(' ', '_')}.docx"
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
 
+                    _v95_word_review('CBRE', mapping, out_file)
                     notify_formatter_usage(
                         "CBRE",
                         output_path=out_file,
@@ -24189,6 +24583,7 @@ def bnsf_app():
                     out_file = f"Submission_BNSF_{name.replace(' ', '_')}.docx"
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
 
+                    _v95_word_review('BNSF', mapping, out_file)
                     notify_formatter_usage(
                         "BNSF",
                         output_path=out_file,
@@ -24584,6 +24979,7 @@ def dallas_generic_app():
                     out_file = f"Submission_DallasGeneric_{name.replace(' ', '_')}.docx"
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
 
+                    _v95_word_review('Dallas Generic', mapping, out_file)
                     notify_formatter_usage(
                         "Dallas Generic",
                         output_path=out_file,
@@ -27539,6 +27935,7 @@ def deloitte_app():
                             out_file
                         )
 
+                    _v95_word_review('Deloitte', mapping, out_file)
                     notify_formatter_usage(
                         "Deloitte",
                         output_path=out_file,
@@ -30541,6 +30938,7 @@ FULL ORIGINAL RESUME:
                     out_file,
                 )
 
+                _v95_word_review('Navy Federal', mapping, out_file)
                 notify_formatter_usage(
                     "Navy Federal",
                     output_path=out_file,
@@ -30632,6 +31030,10 @@ with st.sidebar:
     st.divider()
 
 st.divider()
+
+if client_selection != "Capital One" and st.session_state.get('_v95_capital_pending'):
+    st.session_state.pop('_v95_capital_pending', None)
+    _clear_formatter_run('Capital One')
 
 if client_selection == "Fannie Mae":
     fannie_mae_app()
