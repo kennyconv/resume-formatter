@@ -1,3 +1,4 @@
+# v90: UI-only readability, compact action buttons, screening guidance and visible Fannie requisition fields.
 # v89: UI-only modernization; v88 generation, validation, document and email workflows retained.
 # v88: standard Deloitte tenure-scope and recovery correction; scoped non-Fannie/Freddie QA refinements.
 # v87: non-Fannie/Freddie production regression repairs; based directly on v86.
@@ -86,16 +87,24 @@ st.markdown("""
         border-color: #537eac !important; box-shadow: 0 0 0 2px rgba(83,126,172,.22);
     }
     [data-testid="stWidgetLabel"] p { font-weight: 550; }
+    /* Use the active theme's surrounding text color, not washed-out caption gray. */
+    [data-testid="stCaptionContainer"] { color: inherit !important; opacity: 1 !important; }
+    [data-testid="stCaptionContainer"] p {
+        color: inherit !important; font-size: .875rem !important; line-height: 1.5; opacity: 1 !important;
+    }
     [data-testid="stVerticalBlockBorderWrapper"] { border-radius: 12px; }
     button[kind="primary"], button[data-testid="stBaseButton-primary"] {
         background-color: #133763 !important; border-color: #133763 !important;
-        color: #fff !important; border-radius: 8px; font-weight: 600; min-height: 2.65rem;
+        color: #fff !important; border-radius: 8px; font-weight: 650; min-height: 3rem;
+        padding: .65rem 1.35rem; cursor: pointer; max-width: 100%;
+        box-shadow: 0 2px 5px rgba(19,55,99,.22); transition: background-color .12s, box-shadow .12s;
     }
     button[kind="primary"]:hover, button[data-testid="stBaseButton-primary"]:hover {
         background-color: #245487 !important; border-color: #245487 !important;
+        box-shadow: 0 3px 8px rgba(19,55,99,.30);
     }
     button[kind="primary"]:focus-visible, button[data-testid="stBaseButton-primary"]:focus-visible { outline: 3px solid #739bc4; outline-offset: 2px; }
-    button[kind="primary"]:disabled, button[data-testid="stBaseButton-primary"]:disabled { opacity: .55; }
+    button[kind="primary"]:disabled, button[data-testid="stBaseButton-primary"]:disabled { opacity: .55; cursor: not-allowed; box-shadow: none; }
     [data-testid="stSidebar"] { border-right: 1px solid rgba(103,125,151,.18); }
     [data-testid="stExpander"] details { border-radius: 8px; }
     @media (max-width: 640px) {
@@ -4261,7 +4270,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v89"
+_FORMATTER_BUILD_VERSION = "v90"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -8867,30 +8876,32 @@ def deloitte_skills_matrix_text_from_jd(job_description):
 
 def _ui89_requisition_help(fields="job description and notes"):
     st.caption(
-        f"Choose a requisition to load available {fields}, or leave the dropdown at None "
-        "to enter everything manually. All populated text fields can be edited. "
-        "Changing the selection replaces its associated job fields; review them before generating."
+        f"**Choose a saved requisition** to automatically fill available {fields}. "
+        "**Or leave the dropdown at None** to enter job details manually. "
+        "You can edit any populated text field. Switching requisitions replaces the associated job fields."
     )
 
 
 def _ui89_requisition_status(selected, mapping):
     if selected == "None" or not selected:
-        st.caption("Manual entry · Paste the job details below. No saved requisition is required.")
+        st.markdown("**Manual entry:** Paste or type your job details below. No saved requisition is required.")
     elif selected in mapping:
-        st.caption("Saved requisition selected · Review, edit or supplement the text below.")
+        st.markdown("**Saved requisition selected.** Review the fields below for saved job details. You can edit or add information as needed.")
     else:
-        st.caption("Selected requisition not available in the current list · Verify the details or enter them manually.")
+        st.markdown("**Requisition unavailable in the current list.** Verify the details below or enter them manually.")
 
 
 def _ui89_field_status(key, selected="None", mapping=None, source_key=None):
     current = str(st.session_state.get(key, "") or "").strip()
-    if not current:
-        return "Empty"
     row = (mapping or {}).get(selected, {}) if selected != "None" else {}
     if source_key and row:
         source = str(row.get(source_key, "") or "").strip()
-        return "Matches saved requisition · Editable" if source and current == source else "Edited or manually entered"
-    return "Text entered · Editable"
+        if not current:
+            return "Blank now; saved text is available" if source else "No saved text available; add manually if needed"
+        if source and current == source:
+            return "Saved requisition text loaded; editable"
+        return "Edited or manually entered; editable"
+    return "Text entered; editable" if current else "Blank; enter text if needed"
 
 
 def _ui89_qa_status(prefix):
@@ -8898,7 +8909,8 @@ def _ui89_qa_status(prefix):
               bool(str(st.session_state.get(f"{prefix}_a{i}", "") or "").strip())) for i in range(1, 6)]
     count = sum(q or a for q, a in pairs)
     complete = sum(q and a for q, a in pairs)
-    st.caption(f"{count}/5 entries started · {complete} complete question/answer pairs. Enter any questions required by the client.")
+    st.caption(f"**{count}/5 entries started · {complete} complete question/answer pairs.** "
+               "Enter additional candidate screening questions and their answers, if available.")
 
 
 def _ui89_upload_hint():
@@ -8908,6 +8920,29 @@ def _ui89_upload_hint():
 def _ui89_result_heading():
     st.subheader("Generated document")
     st.caption("Download and review the document before submitting. Address any warnings shown above or below.")
+
+
+def _ui90_fannie_saved_details(selected, mapping):
+    """Display availability from the existing selected row without changing field values."""
+    if selected == "None" or not selected or selected not in mapping:
+        return
+    row = mapping[selected]
+    fields = (("Job description", "description"),
+              ("Fieldglass chat notes", "chat_messages"),
+              ("Spotlight call transcript", "spotlight_transcript"))
+    available = [label for label, key in fields if str(row.get(key, "") or "").strip()]
+    missing = [label for label, key in fields if not str(row.get(key, "") or "").strip()]
+    if available:
+        st.markdown("**Available in the saved requisition:** " + "; ".join(available) + ".")
+    if missing:
+        st.caption("**Not available in the saved requisition:** " + "; ".join(missing) + ". You can add these details manually if needed.")
+
+
+def _ui90_action_hint(conversion=False):
+    if conversion:
+        st.markdown("**Ready to convert?** Click the button below to create the Word document.")
+    else:
+        st.markdown("**Ready to generate?** Click the button below to create the formatted submission.")
 
 
 def fannie_mae_app():
@@ -9007,31 +9042,30 @@ def fannie_mae_app():
             on_change=update_jd_text,
         )
         _ui89_requisition_status(selected_req, req_mapping)
+        _ui90_fannie_saved_details(selected_req, req_mapping)
 
-        st.caption("Job description: " + _ui89_field_status('fm_jd', selected_req, req_mapping, 'description'))
+        st.caption("**Job description:** " + _ui89_field_status('fm_jd', selected_req, req_mapping, 'description'))
         Job_Description = st.text_area(
             "1. Official Job Description (Paste generic JD here):", 
             height=150, 
             key="fm_jd"
         )
 
-        st.caption('Fieldglass chat notes' + ": " + _ui89_field_status('fm_notes', selected_req, req_mapping, 'chat_messages'))
-        with st.expander('Fieldglass chat notes', expanded=False):
-            Chat_Notes = st.text_area(
-                "2. Fieldglass Chat Notes (Optional - Overrides JD):", 
-                height=100, 
-                key="fm_notes"
-            )
+        st.caption('**Fieldglass chat notes:** ' + _ui89_field_status('fm_notes', selected_req, req_mapping, 'chat_messages'))
+        Chat_Notes = st.text_area(
+            "2. Fieldglass Chat Notes (Optional - Overrides JD):", 
+            height=100, 
+            key="fm_notes"
+        )
 
-        st.caption('Spotlight call transcript' + ": " + _ui89_field_status('fm_trans', selected_req, req_mapping, 'spotlight_transcript'))
-        with st.expander('Spotlight call transcript', expanded=False):
-            Call_Transcript = st.text_area(
-                "3. Spotlight Call Transcript (Optional - Highest Priority):", 
-                height=100, 
-                key="fm_trans"
-            )
+        st.caption('**Spotlight call transcript:** ' + _ui89_field_status('fm_trans', selected_req, req_mapping, 'spotlight_transcript'))
+        Call_Transcript = st.text_area(
+            "3. Spotlight Call Transcript (Optional - Highest Priority):", 
+            height=100, 
+            key="fm_trans"
+        )
 
-        st.caption('Additional recruiting context' + ": " + _ui89_field_status('fm_additional_context'))
+        st.caption('**Additional recruiting context:** ' + _ui89_field_status('fm_additional_context'))
         with st.expander('Additional recruiting context', expanded=False):
             Additional_Context = st.text_area(
                 "4. Additional Recruiting Context & Notes (Optional):",
@@ -9043,7 +9077,8 @@ def fannie_mae_app():
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="fm_res")
 
-    if st.button("🚀 Generate Fannie Mae Submission", type="primary", use_container_width=True):
+    _ui90_action_hint()
+    if st.button("🚀 Generate Fannie Mae Submission", type="primary", use_container_width=False):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -9862,7 +9897,7 @@ def fannie_mae_app():
                                 data=file,
                                 file_name=out_file,
                                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                type="primary", use_container_width=True
+                                type="primary", use_container_width=False
                             )
                     
                     st.success(f"✅ Success! Document is ready for download.")
@@ -19436,9 +19471,10 @@ def freddie_mac_app():
         # GENERATE SUBMISSION
         # ================================================================
 
+    _ui90_action_hint()
     if st.button(
         "🚀 Generate Freddie Mac Submission",
-        type="primary", use_container_width=True,
+        type="primary", use_container_width=False,
     ):
 
         # ------------------------------------------------------------
@@ -21541,7 +21577,7 @@ FULL ORIGINAL RESUME
                                 "application/vnd.openxmlformats-"
                                 "officedocument.wordprocessingml.document"
                             ),
-                            type="primary", use_container_width=True,
+                            type="primary", use_container_width=False,
                         )
 
                 if vndly_package_error or not vndly_package.get("vndly_summary"):
@@ -21639,7 +21675,8 @@ def peraton_app():
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="per_res")
 
-    if st.button("🚀 Generate Peraton Submission", type="primary", use_container_width=True):
+    _ui90_action_hint()
+    if st.button("🚀 Generate Peraton Submission", type="primary", use_container_width=False):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_First_Name.strip() or not Candidate_Last_Name.strip():
@@ -21922,7 +21959,7 @@ def peraton_app():
                                 data=file,
                                 file_name=out_file,
                                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                type="primary", use_container_width=True
+                                type="primary", use_container_width=False
                             )
                     
                     st.success(f"✅ Success! Document is ready for download.")
@@ -22222,7 +22259,8 @@ def capital_one_app():
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="co_res")
 
-    if st.button("🚀 Generate Capital One Submission", type="primary", use_container_width=True):
+    _ui90_action_hint()
+    if st.button("🚀 Generate Capital One Submission", type="primary", use_container_width=False):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -22537,7 +22575,7 @@ def capital_one_app():
                                     data=file,
                                     file_name=pdf_file,
                                     mime="application/pdf",
-                                    type="primary", use_container_width=True
+                                    type="primary", use_container_width=False
                                 )
                         st.success(f"✅ Success! PDF Document is ready for download.")
                     else:
@@ -22549,7 +22587,7 @@ def capital_one_app():
                                     data=file,
                                     file_name=docx_file,
                                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                    type="primary", use_container_width=True
+                                    type="primary", use_container_width=False
                                 )
                         st.warning("⚠️ Success, but PDF conversion failed. Provided Word Document instead.")
 
@@ -22659,7 +22697,8 @@ def adusa_app():
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="ad_res")
 
-    if st.button("🚀 Generate ADUSA Submission", type="primary", use_container_width=True):
+    _ui90_action_hint()
+    if st.button("🚀 Generate ADUSA Submission", type="primary", use_container_width=False):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -22946,7 +22985,7 @@ def adusa_app():
                                 data=file,
                                 file_name=out_file,
                                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                type="primary", use_container_width=True
+                                type="primary", use_container_width=False
                             )
                     
                     st.success(f"✅ Success! Document is ready for download.")
@@ -23055,7 +23094,8 @@ def cbre_app():
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="cb_res")
 
-    if st.button("🚀 Generate CBRE Submission", type="primary", use_container_width=True):
+    _ui90_action_hint()
+    if st.button("🚀 Generate CBRE Submission", type="primary", use_container_width=False):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -23350,7 +23390,7 @@ def cbre_app():
                                 data=file,
                                 file_name=out_file,
                                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                type="primary", use_container_width=True
+                                type="primary", use_container_width=False
                             )
                     
                     st.success(f"✅ Success! Document is ready for download.")
@@ -23725,7 +23765,8 @@ def bnsf_app():
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="bn_res")
 
-    if st.button("🚀 Generate BNSF Submission", type="primary", use_container_width=True):
+    _ui90_action_hint()
+    if st.button("🚀 Generate BNSF Submission", type="primary", use_container_width=False):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -24030,7 +24071,7 @@ def bnsf_app():
                                 data=file,
                                 file_name=out_file,
                                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                type="primary", use_container_width=True
+                                type="primary", use_container_width=False
                             )
                     
                     st.success(f"✅ Success! Document is ready for download.")
@@ -24124,7 +24165,8 @@ def dallas_generic_app():
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="dg_res")
 
-    if st.button("🚀 Generate Dallas Generic Submission", type="primary", use_container_width=True):
+    _ui90_action_hint()
+    if st.button("🚀 Generate Dallas Generic Submission", type="primary", use_container_width=False):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not Candidate_Name.strip():
@@ -24424,7 +24466,7 @@ def dallas_generic_app():
                                 data=file,
                                 file_name=out_file,
                                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                type="primary", use_container_width=True
+                                type="primary", use_container_width=False
                             )
                     
                     st.success(f"✅ Success! Document is ready for download.")
@@ -24453,7 +24495,8 @@ def pdf_to_word_app():
         st.subheader("Original PDF")
         resume_file = st.file_uploader("📤 Upload PDF Resume...", type=['pdf'], key="pdf2word_res")
 
-    if st.button("🔄 Convert to Word (Adobe High Fidelity)", type="primary", use_container_width=True):
+    _ui90_action_hint(conversion=True)
+    if st.button("🔄 Convert to Word (Adobe High Fidelity)", type="primary", use_container_width=False):
         if not resume_file:
             st.error("❌ Error: Please upload a PDF file.")
         else:
@@ -24479,7 +24522,7 @@ def pdf_to_word_app():
                             data=docx_bytes,
                             file_name=docx_filename,
                             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary", use_container_width=True
+                            type="primary", use_container_width=False
                         )
                     st.success("✅ Success! Document converted with full formatting preserved.")
 
@@ -26851,7 +26894,8 @@ def deloitte_app():
         _ui89_upload_hint()
         resume_file = st.file_uploader("📤 Upload the candidate's resume...", type=['pdf', 'docx', 'doc'], key="del_res")
 
-    if st.button("🚀 Generate Deloitte Submission", type="primary", use_container_width=True):
+    _ui90_action_hint()
+    if st.button("🚀 Generate Deloitte Submission", type="primary", use_container_width=False):
         if not API_KEY:
             st.error("❌ Error: Please configure the API key for the selected AI provider in the sidebar.")
         elif not resume_file:
@@ -27376,7 +27420,7 @@ def deloitte_app():
                                 data=file,
                                 file_name=out_file,
                                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                type="primary", use_container_width=True
+                                type="primary", use_container_width=False
                             )
                     
                     st.success(f"✅ Success! Document is ready for download.")
@@ -29601,9 +29645,10 @@ def navy_federal_app():
             key="navy_res",
         )
 
+    _ui90_action_hint()
     if st.button(
         "🚀 Generate Navy Federal Submission",
-        type="primary", use_container_width=True,
+        type="primary", use_container_width=False,
         key="navy_generate",
     ):
         validation_errors = []
@@ -30380,7 +30425,7 @@ FULL ORIGINAL RESUME:
                                 "application/vnd.openxmlformats-"
                                 "officedocument.wordprocessingml.document"
                             ),
-                            type="primary", use_container_width=True,
+                            type="primary", use_container_width=False,
                         )
 
                 st.success("✅ Navy Federal submission is ready.")
