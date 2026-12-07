@@ -1,3 +1,4 @@
+# v86 production QA corrections: reviewed non-Fannie/Freddie clients only; based directly on v84.
 # v84 Freddie source completeness, skill evidence consistency, priority-preserving audit and comments QA.
 # v83 Freddie comments grounding and partial-package email reliability.
 # v82 Freddie output reliability: name, education, detail boundaries, clarification context and MSP comments.
@@ -291,6 +292,9 @@ def _apply_modern_summary_guardrails_nonfatal(
     """
     data = dict(summary_data or {})
     issues = _modern_summary_style_issues(data, summary_keys)
+    reviewed = str(client_label).casefold() in _V86_STRUCTURED
+    if reviewed:
+        issues += _v86_imperative_issues(data, summary_keys)
     if not issues:
         return data
 
@@ -335,6 +339,8 @@ Return ONLY valid JSON:
 }}
 """
 
+    if reviewed:
+        repair_prompt += "\nAvoid bare imperative openers such as Apply, Support, Develop, Manage, Build, Implement, Administer; use descriptive factual statements instead."
     # Nonfatal by design: two quick repair attempts, then retain cleaned draft.
     for attempt in range(2):
         try:
@@ -348,7 +354,7 @@ Return ONLY valid JSON:
             candidate = dict(data)
             for key in summary_keys:
                 candidate[key] = _modern_summary_clean_text(repaired.get(key, ""))
-            if not _modern_summary_style_issues(candidate, summary_keys):
+            if not _modern_summary_style_issues(candidate, summary_keys) and (not reviewed or not _v86_imperative_issues(candidate, summary_keys)):
                 return candidate
         except Exception:
             pass
@@ -2344,6 +2350,8 @@ def _validate_role_date_precision(role, blocks, anchor_index, client_name, role_
     dates = str(role.get('Dates', '') or '').strip()
     if not dates or anchor_index is None:
         return
+    if str(client_name or '').casefold() in _V86_STRUCTURED and _v86_header_for_role(role, blocks):
+        return
     nearby_indices = range(max(0, anchor_index - 2), min(len(blocks), anchor_index + 4))
     if role_interval and str(client_name or '').strip().casefold() == 'freddie mac':
         interval_start, interval_end = role_interval
@@ -4228,7 +4236,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v84"
+_FORMATTER_BUILD_VERSION = "v86"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4768,6 +4776,8 @@ def notify_formatter_usage(
     if client.casefold() == "freddie mac" and state.get("freddie_qa_details"):
         body_lines.extend(["", "FREDDIE TAILORING / VNDLY QA DETAILS:",
                            json.dumps(state["freddie_qa_details"], ensure_ascii=False, indent=2, default=str)])
+    if state.get("v86_qa_details"):
+        body_lines.extend(["", "V86 PRODUCTION QA DETAILS:", json.dumps(state["v86_qa_details"], ensure_ascii=False, indent=2, default=str)])
     if warnings:
         body_lines.extend(["", "WARNINGS RECORDED DURING THIS RUN:"])
         for index, warning in enumerate(warnings, start=1):
@@ -5112,6 +5122,11 @@ def _resilient_source_items_for_role(experience, role_index, blocks, anchors, cl
     anchor = anchors[role_index]
     if not isinstance(role, dict) or anchor is None or anchor < 0 or anchor >= len(blocks):
         return []
+
+    if str(client_name or '').strip().casefold() in _V86_STRUCTURED:
+        items = _v86_owned_interval_items(experience, role_index, blocks, anchors)
+        if items is not None:
+            return items
 
     # Condensed/shared-block roles: use the proven role-owned segment only.
     if anchors.count(anchor) > 1:
@@ -6379,6 +6394,415 @@ def _fannie_safe_years_display(value):
     return ""
 
 
+# ====================================================================
+# v86: scoped production-audit corrections (not used by Fannie/Freddie).
+# ====================================================================
+_V86_REVIEWED = {'dallas generic', 'bnsf', 'capital one', 'cbre', 'deloitte', 'navy federal'}
+_V86_STRUCTURED = {'dallas generic', 'bnsf', 'capital one', 'cbre'}
+
+
+def _v86_imperative_issues(payload, keys):
+    return [f"{key} starts with an imperative rather than demonstrated experience" for key in keys if re.match(r"^\s*(?:apply|support|develop|manage|build|implement|administer|deliver|resolve|design|coordinate|perform|lead|execute|provide)\b", str(payload.get(key, '')), re.I)]
+
+
+def _v86_record(client, key, value):
+    state = _formatter_active_run(client)
+    if state is not None:
+        state.setdefault('v86_qa_details', {})[key] = value
+        st.session_state[_formatter_run_state_key(client)] = state
+
+
+def _v86_date_first_roles(blocks):
+    """Only recover explicit two-cell date/location | title / employer tables.
+    Each recovered role is bounded by its own table cells, not a global text search.
+    Require repeated structural pattern, so an isolated date or slash is insufficient.
+    """
+    result = []
+    for i in range(len(blocks)-2):
+        a, b, c = blocks[i:i+3]
+        dates = str(a.get('text','')).strip()
+        if not _fannie_parse_any_date_range(dates):
+            continue
+        if any(x.get('kind') != 'BODY_TABLE' or x.get('is_list') for x in (a,b,c)):
+            continue
+        if (a.get('row') != b.get('row') or b.get('row') != c.get('row') or
+                a.get('cell') != b.get('cell') or a.get('cell') == c.get('cell')):
+            continue
+        if not re.fullmatch(r"[A-Za-z .'-]+,\s*[A-Za-z .'-]{2,30}", str(b.get('text','')).strip()):
+            continue
+        parts = str(c.get('text','')).split(' / ', 1)
+        if len(parts) != 2 or not all(p.strip() for p in parts):
+            continue
+        title, company = map(str.strip, parts)
+        if len(title) > 120 or len(company) > 120 or not re.search(r'\b(?:developer|engineer|analyst|programmer|manager|architect|consultant|specialist|lead|director|administrator|tester)\b',title,re.I):
+            continue
+        items = []
+        j = i+3
+        while j < len(blocks):
+            x = blocks[j]
+            if (x.get('kind') != 'BODY_TABLE' or x.get('row') != c.get('row') or x.get('cell') != c.get('cell')):
+                break
+            text = _strip_list_marker_only(x.get('text',''))
+            if text:
+                items.append(text)
+            j += 1
+        if not items:
+            continue
+        result.append({'Company':company,'Title':title,'Dates':dates,'Bullets':items,'Environment':'', '_v86_header':i, '_v86_end':j})
+    return result if len(result) >= 2 else []
+
+
+def _v86_recover_date_first(data, raw_text, client):
+    """Adopt a complete repeated table layout only when ALL extracted roles map
+    uniquely in source order to the explicit table headers. No speculative role merge.
+    """
+    if str(client).casefold() not in _V86_STRUCTURED or not isinstance(data,dict):
+        return data
+    roles = data.get('Experience')
+    headers = _v86_date_first_roles(_source_blocks_for_text(raw_text))
+    if not headers or not isinstance(roles,list) or not roles:
+        return data
+    found = []
+    for role in roles:
+        if not isinstance(role,dict):
+            return data
+        dates = _fannie_parse_any_date_range(role.get('Dates',''))
+        title = _normalize_source_match(clean_job_title(role.get('Title','')))
+        company = _normalize_source_match(clean_company_name(role.get('Company','')))
+        matches = [i for i,h in enumerate(headers) if dates == _fannie_parse_any_date_range(h['Dates']) and title == _normalize_source_match(clean_job_title(h['Title']))]
+        if len(matches) != 1:
+            # Exact employer + title is sufficient if the extractor dropped dates.
+            matches = [i for i,h in enumerate(headers) if company and company == _normalize_source_match(clean_company_name(h['Company'])) and title == _normalize_source_match(clean_job_title(h['Title']))]
+        if len(matches) != 1:
+            return data
+        found.append(matches[0])
+    # Require one-to-one complete coverage to avoid deleting unrelated roles.
+    if found != list(range(len(headers))):
+        return data
+    result = copy.deepcopy(data)
+    result['Experience'] = [{k:v for k,v in h.items() if not k.startswith('_v86_')} for h in headers]
+    _v86_record(client,'date_first_table_recovery', [{'company':h['Company'],'title':h['Title'],'dates':h['Dates'],'source_items':len(h['Bullets'])} for h in headers])
+    return result
+
+
+def _v86_header_for_role(role, blocks):
+    title = _normalize_source_match(clean_job_title(role.get('Title','')))
+    company = _normalize_source_match(clean_company_name(role.get('Company','')))
+    hits = [h for h in _v86_date_first_roles(blocks) if company and title and company == _normalize_source_match(clean_company_name(h['Company'])) and title == _normalize_source_match(clean_job_title(h['Title'])) and _fannie_parse_any_date_range(role.get('Dates','')) == _fannie_parse_any_date_range(h['Dates'])]
+    return hits[0] if len(hits)==1 else None
+
+
+def _v86_owned_interval_items(experience, role_index, blocks, anchors):
+    """Exact source paragraphs from a proven role interval, including short context.
+    If the interval is ambiguous, let the existing fallback handle it.
+    """
+    role = experience[role_index]
+    h = _v86_header_for_role(role,blocks)
+    if h:
+        return h['Bullets'][:]
+    anchor = anchors[role_index]
+    if anchor is None or anchors.count(anchor) != 1:
+        return None
+    if role_index+1 < len(anchors) and (anchors[role_index+1] is None or anchors[role_index+1] <= anchor):
+        return None
+    end = _next_distinct_anchor(role_index, anchors, len(blocks))
+    company = _normalize_source_match(clean_company_name(role.get('Company','')))
+    title = _normalize_source_match(clean_job_title(role.get('Title','')))
+    window = ' '.join(_normalize_source_match(b.get('text','')) for b in blocks[max(0,anchor-1):min(end,anchor+4)])
+    if not company or not title or company not in window or title not in window:
+        return None
+    expected=_fannie_parse_any_date_range(role.get('Dates',''))
+    if not expected:
+        return None  # Leave ambiguous/undated layouts to the existing fallback.
+    header_texts=[str(b.get('text','')) for b in blocks[max(0,anchor-2):min(end,anchor+4)] if not b.get('is_list')]
+    if not any(_fannie_parse_any_date_range(m.group())==expected for text in header_texts for m in re.finditer(_FANNIE_RANGE_PATTERN,text,re.I)):
+        return None
+    # For ordinary date-first layouts, avoid leaking the next header into this role.
+    if end < len(blocks):
+        next_role = experience[role_index+1]
+        next_dates = _fannie_parse_any_date_range(next_role.get('Dates',''))
+        for j in range(max(anchor+1,end-2),end):
+            if next_dates and _fannie_parse_any_date_range(blocks[j].get('text','')) == next_dates:
+                end=j
+                break
+    items=[]
+    for j in range(anchor+1,end):
+        b=blocks[j]; text=_strip_list_marker_only(b.get('text','')); norm=_normalize_source_match(text)
+        if not text or _looks_like_pagination_artifact(text) or re.fullmatch(r'\d+',text):
+            continue
+        if re.fullmatch(r'(?:education|certifications?|certificates?|awards?|references?|selected results|technical skills|skills|technical proficiencies|technology & languages|additional experience|earlier experience|professional experience|work experience|community involvement|professional development(?: & training)?)\s*:?',text,re.I):
+            break
+        if _fannie_parse_any_date_range(text):
+            continue
+        # True title/company metadata only; do not discard arbitrary short headings.
+        if norm in {company,title} or (j <= anchor+3 and _looks_like_company_location_metadata(text,role)):
+            continue
+        if j<=anchor+3 and not b.get('is_list') and (company in norm or title in norm):
+            dates=_fannie_parse_any_date_range(role.get('Dates',''))
+            if dates and any(_fannie_parse_any_date_range(m.group())==dates for m in re.finditer(_FANNIE_RANGE_PATTERN,text,re.I)):
+                continue
+        if not b.get('is_list') and re.fullmatch(r'[A-Za-z .\'-]+,\s*[A-Z]{2}',text):
+            continue
+        # Explicit role header labels that are already represented separately.
+        if re.match(r'^(?:client|employer|company|role|position|job title|location|dates?|duration)\s*:',text,re.I) and j<=anchor+3:
+            continue
+        # Explicitly labeled inventory is retained as an exact paragraph only when
+        # not already represented by the separate Environment field.
+        env=re.match(r'^(?:environment|environments|technologies|tech stack|technology stack)\s*:\s*(.+)$',text,re.I)
+        if env and _normalize_source_match(env.group(1)) == _normalize_source_match(role.get('Environment','')):
+            continue
+        # Do not copy separate credentials/contact data or unrecognized dated headers.
+        if not b.get('is_list') and re.search(r'@|https?://|www\.',text) and len(text)<100:
+            continue
+        if not b.get('is_list') and any(_fannie_parse_any_date_range(m.group()) for m in re.finditer(_FANNIE_RANGE_PATTERN,text,re.I)) and len(text)<180 and not re.search(r'\b(?:worked|led|built|developed|managed|supported|implemented|designed|created|served|provided|completed|delivered|responsible)\b',text,re.I):
+            # A distinct unmatched dated header is unsafe to absorb into this role.
+            break
+        items.append(text)
+    return items or None
+
+
+def _v86_reconcile_role_context(data, raw_text, client):
+    """Recover exact role-owned omissions even when legacy strict QA passed.
+    Only extend an already source-aligned sequence; never replace, reorder or
+    weaken a verified bullet. Ambiguous/fused layouts keep existing behavior.
+    """
+    if str(client).casefold() not in _V86_STRUCTURED or not isinstance(data,dict):
+        return data
+    blocks=_source_blocks_for_text(raw_text)
+    roles=data.get('Experience',[])
+    if not blocks or not isinstance(roles,list) or not roles:return data
+    anchors=_resilient_role_anchors(roles,blocks)
+    additions=[]
+    for i,role in enumerate(roles):
+        if not isinstance(role,dict):continue
+        old=role.get('Bullets',[])
+        if isinstance(old,str):old=old.splitlines()
+        if not isinstance(old,list) or not old:continue
+        source=_v86_owned_interval_items(roles,i,blocks,anchors)
+        if not source or len(source)<=len(old):continue
+        old=[x for x in old if str(x).strip()]
+        old_keys=[_normalize_source_match(_strip_list_marker_only(x)) for x in old]
+        new_keys=[_normalize_source_match(_strip_list_marker_only(x)) for x in source]
+        cursor=0;used=set()
+        for key in old_keys:
+            try:j=new_keys.index(key,cursor)
+            except ValueError:break
+            used.add(j);cursor=j+1
+        if len(used)!=len(old_keys):continue
+        # A restoration may not absorb candidate contact/credential text or an
+        # unrecognized major section. Only explicit list/role narrative/subheadings.
+        missing=[source[j] for j in range(len(source)) if j not in used]
+        if any(re.fullmatch(r'(?:contact(?: information)?|professional summary|summary|profile|education|certifications?|references?|awards?|publications?|languages|interests|hobbies)\s*:?',x,re.I) for x in missing):continue
+        # Preserve the exact existing values (including any harmless spacing).
+        old_iter=iter(old);role['Bullets']=[next(old_iter) if j in used else item for j,item in enumerate(source)]
+        additions.append({'role':i+1,'company':role.get('Company',''),'restored':missing})
+    if additions:_v86_record(client,'restored_role_context',additions)
+    return data
+
+
+def _v86_education_status(item, raw_text):
+    """No completion inferred from a template's literal Yes or model-only status.
+    Verify status against local academic source, not unrelated future dates.
+    """
+    school=_normalize_source_match(clean_school(item.get('School','')))
+    degree=_normalize_source_match(item.get('Degree',''))
+    if not school or not degree:
+        return '', ''
+    blocks=_source_blocks_for_text(raw_text)
+    lines=[str(b.get('text','')) for b in blocks] or str(raw_text).splitlines()
+    hits=[]
+    for i,line in enumerate(lines):
+        norm=_normalize_source_match(line)
+        if school not in norm:
+            continue
+        if degree in norm:
+            hits.append(line);continue
+        for j in (i-1,i+1):
+            if 0<=j<len(lines) and degree in _normalize_source_match(lines[j]):
+                # Do not bridge another school, role or heading.
+                hits.append(' '.join(lines[k] for k in sorted((i,j))))
+    if not hits:
+        return '', ''
+    now=_formatter_today_eastern()
+    def status(line):
+        low=line.casefold()
+        if re.search(r'\b(?:in[ -]progress|pursuing|currently enrolled|expected|anticipated|pending|ongoing|not (?:yet )?completed|coursework|studies|planned)\b',low):
+            return 'No'
+        if re.search(r'\bstart\s+date\b',low):
+            # Only a future start establishes not yet begun. A past start is
+            # not a graduation date and cannot independently establish Yes/No.
+            start_text=re.split(r'\bstart\s+date\b',line,flags=re.I,maxsplit=1)[-1]
+            m=re.search(r'\b(\d{1,2})/(\d{1,2})/((?:19|20)\d{2})\b',start_text)
+            if m:
+                try:
+                    if date(int(m[3]),int(m[1]),int(m[2]))>now:return 'No'
+                except ValueError:pass
+            if not re.search(r'\b(?:graduated|completed|earned|awarded|graduation|completion)\b',low):
+                return 'No' if any(int(y)>now.year for y in _extract_years(start_text)) else ''
+        if re.search(r'\b(?:graduated|completed|earned|awarded|graduation|completion)\b',low):
+            years=[int(y) for y in _extract_years(line)]
+            if any(y>now.year for y in years):return 'No'
+            for m in re.finditer(r'\b(\d{1,2})/(\d{1,2})/((?:19|20)\d{2})\b',line):
+                try:
+                    if date(int(m[3]),int(m[1]),int(m[2]))>now:return 'No'
+                except ValueError: pass
+            return 'Yes'
+        if _has_formal_academic_credential_signal(item.get('Degree','')):
+            years=[int(y) for y in _extract_years(line)]
+            if any(y>now.year for y in years):return 'No'
+            # A bare degree listing or attendance range is not explicit completion.
+            if len(years)==1 and years[0]<now.year and not re.search(r'\b(?:attended|attendance|since|enrolled)\b',low):return 'Yes'
+        return ''
+    statuses=[status(x) for x in hits]
+    if 'No' in statuses:
+        negatives=[line for line,st_value in zip(hits,statuses) if st_value=='No']
+        return 'No',next((line for line in negatives if re.search(r'\bstart\s+date\b',line,re.I)),negatives[0])
+    if 'Yes' in statuses:return 'Yes',hits[statuses.index('Yes')]
+    return '',hits[0]
+
+
+def _v86_apply_education_mapping(mapping, education, raw_text, client):
+    audit=[]
+    if str(client).casefold() in _V86_STRUCTURED:
+        mapping["_V86ReviewedTemplate"] = True
+        for i in range(1,4):
+            mapping[f"DegreeStatus{i}"] = ""
+    for i,item in enumerate((education or [])[:3],1):
+        if not isinstance(item,dict):continue
+        status,evidence=_v86_education_status(item,raw_text)
+        # Explicit source negative overrides any original extracted answer.
+        # Unknown stays blank; never inherit template Yes.
+        mapping[f'DegreeStatus{i}']=status
+        if client=='Navy Federal':
+            # Preserve already verified affirmative Navy status unless contradicted;
+            # the existing Navy validator independently grounds education evidence.
+            if status=='No' or status=='Yes':mapping[f'Completed{i}']=status
+        audit.append({'school':item.get('School',''),'degree':item.get('Degree',''),'status':status,'source':evidence})
+    _v86_record(client,'education_completion',audit)
+
+
+def _v86_dated_timeline(experience, raw_text):
+    """Reuse Fannie's source-anchored dates on a copy; include explicit role inventory
+    as evidence for named tools, never for unproven continuous duration.
+    """
+    roles=copy.deepcopy(experience or [])
+    timeline=_fannie_skills_source_timeline(roles,raw_text)
+    blocks=_source_blocks_for_text(raw_text)
+    for role in timeline:
+        idx=int(role['role_id'])-1
+        h=_v86_header_for_role(roles[idx],blocks)
+        if h:
+            role['evidence']=[h['Title']]+h['Bullets']
+        env=str(roles[idx].get('Environment','') or '').strip()
+        if env and _normalize_source_match(env) in _normalize_source_match(raw_text):
+            # Only source-owned environment entries; no global cross-role evidence.
+            anchors=_resilient_role_anchors(roles,blocks);a=anchors[idx]
+            if a is not None and any(_normalize_source_match(env) in _normalize_source_match(b.get('text','')) for b in blocks[a:_next_distinct_anchor(idx,anchors,len(blocks))]):
+                if env not in role['evidence']:role['evidence'].append(env)
+        role['evidence_ids']=[{'id':str(j+1),'text':x} for j,x in enumerate(role['evidence'])]
+    # Date-first tables may have no ordinary timeline due to original anchor logic.
+    present={r['role_id'] for r in timeline}
+    for i,role in enumerate(roles,1):
+        if str(i) in present:continue
+        h=_v86_header_for_role(role,blocks)
+        if h:
+            ev=[h['Title']]+h['Bullets'];timeline.append({'role_id':str(i),'company':h['Company'],'dates':h['Dates'],'evidence':ev,'evidence_ids':[{'id':str(j+1),'text':x} for j,x in enumerate(ev)]})
+    return sorted(timeline,key=lambda r:int(r['role_id']))
+
+
+def _v86_skill_prompt(prompt, timeline, count, matrix=False):
+    """Extend the existing response schema, without new API calls or changing the
+    shared provider. The full original resume is already in the prompt, so keep
+    the evidence index compact instead of transmitting the entire resume twice.
+    """
+    markers=list(re.finditer(r"Return ONLY valid JSON:\s*",prompt,re.I))
+    chosen=None
+    for marker in markers:
+        pos=marker.end()
+        if pos>=len(prompt) or prompt[pos]!='{':continue
+        raw=_ai_balanced_json_object(prompt,pos)
+        if not raw:continue
+        try:template=json.loads(raw)
+        except (ValueError,TypeError):continue
+        if isinstance(template,dict) and 'SUMMARY1' in template and all(f'YEARS{i}' in template and f'SKILL{i}' in template for i in range(1,count+1)):
+            chosen=(pos,raw,template);break
+    if chosen is None:return prompt
+    pos,raw,template=chosen
+    for i in range(1,count+1):
+        template[f'SKILL{i}_ROLE_EVIDENCE']=[{'role_id':'','evidence_id':'','quote':''}]
+        template[f'SKILL{i}_TENURE_QUOTE']=''
+    prompt=prompt[:pos]+json.dumps(template,ensure_ascii=False,indent=2)+prompt[pos+len(raw):]
+    compact=[]
+    for role in timeline:
+        row={k:v for k,v in role.items() if k not in {'evidence','evidence_ids'}}
+        row['evidence_ids']=[{'id':str(i+1),'excerpt':str(text)[:220]} for i,text in enumerate(role.get('evidence',[]))]
+        compact.append(row)
+    rules=("\nSOURCE-VERIFIED DATED ROLE INDEX (full resume above):\n"+json.dumps(compact,ensure_ascii=False)+
+           "\nFor each skill, cite every materially relevant dated role using SKILLn_ROLE_EVIDENCE, with role_id, evidence_id, and optional verbatim quote. "
+           "Use a specific evidence item proving that skill in that role, not unrelated work or generic tenure. "
+           "The excerpt is for identification; the full source item is retained for verification. Leave quote blank if uncertain. "
+           "Count only nonoverlapping periods of actual relevant experience; exclude gaps and unrelated roles. "
+           "A full role span is an upper bound, not proof of continuous use. Estimate conservatively. "
+           "Use the latest relevant role end as last-used year; current requires evidence in an ongoing role. "
+           "A dated environment inventory can support a named technology, but not continuous usage. "
+           "Never count a role merely because its employer appears in the resume. "
+           "Do not infer training or exposure equals hands-on work. Leave tenure blank if no relevant dated evidence. "
+           "Use candidate answers only as secondary evidence; job notes and question wording are not candidate facts. "
+           "Leave SKILLn_TENURE_QUOTE empty unless a complete verbatim source sentence directly quantifies tenure for that SAME skill. "
+           "All evidence fields are QA-only, never displayed. Current date (Eastern): "+_formatter_current_date_iso())
+    rules+=("\nDeloitte: preserve the exact requested skill label; YEARS is X+ years only (or <1 year), and companies are the cited source employers." if matrix else "\nYEARS format is X+ years, current or X+ years, YYYY (or <1 year, YYYY/current).")
+    return prompt+'\n'+rules
+
+
+def _v86_verify_skill_dates(payload, timeline, raw_text, client, count=4, matrix=False):
+    """Deterministic union ceiling and latest role-specific date. No extra AI call.
+    Keep skill labels intact if dates cannot be established; record uncertainty.
+    """
+    result=dict(payload or {}); audit=[]; issues=[]
+    for i in range(1,count+1):
+        label=str(result.get(f'SKILL{i}','') or '').strip()
+        if not label:
+            result[f'YEARS{i}']=''
+            if matrix:result[f'SKILL{i}COMPANIES']=''
+            continue
+        original=str(result.get(f'YEARS{i}','') or '').strip()
+        p=dict(result)
+        if matrix:
+            p[f'YEARS{i}']=original+', current' if re.fullmatch(r'(?:\d+\+ years|<1 year)',original,re.I) else original
+        # Explicit tenure quote is only accepted if the named skill is actually
+        # present in that statement; do not use a generic total-years quote.
+        quote=str(p.get(f'SKILL{i}_TENURE_QUOTE','') or '')
+        core=label.split('(')[0].strip()
+        p[f'SKILL{i}_TENURE_QUOTE']=''  # Never enlarge the source-owned date ceiling.
+        detail={}
+        value,issue=_fannie_skill_years_from_evidence(p,i,timeline,raw_text,detail)
+        detail['proposed_explicit_tenure_quote']=quote
+        # A direct statement such as "10 years of hands-on Siemens Teamcenter"
+        # may LOWER an otherwise generous role-span bound, never increase it.
+        if value and quote and core and _normalize_source_match(core) in _normalize_source_match(quote):
+            source_lines={_normalize_source_match(_strip_list_marker_only(line)) for line in str(raw_text).splitlines()}
+            if _normalize_source_match(_strip_list_marker_only(quote)) in source_lines:
+                m=re.search(r'\b(\d{1,2})\s*\+?\s+years?\b',quote,re.I)
+                if m and re.search(r'\b'+re.escape(m.group())+r'\s+(?:of\s+)?(?:hands-on\s+|direct\s+|professional\s+|experience\s+(?:in|with)\s+)?(?:[\w.-]+\s+){0,3}'+re.escape(core)+r'\b',quote,re.I):
+                    rendered=re.match(r'(\d+)\+ years,\s*(.+)',value,re.I)
+                    if rendered and int(m.group(1))<int(rendered.group(1)):
+                        value=(f'{int(m.group(1))}+ years' if int(m.group(1)) else '<1 year')+', '+rendered.group(2)
+                        detail['explicit_tenure_lower_ceiling']=int(m.group(1))
+        if matrix:
+            value=value.split(',')[0] if value else ''
+            accepted=detail.get('accepted',[])
+            companies=list(dict.fromkeys(str(x.get('company','')).strip() for x in accepted if str(x.get('company','')).strip()))
+            result[f'SKILL{i}COMPANIES']=', '.join(companies) if not issue else ''
+        result[f'YEARS{i}']=value
+        detail.update({'displayed_years':value,'original_proposal':original})
+        audit.append(detail)
+        if issue:issues.append(f'{label}: {issue}')
+    _v86_record(client,'skill_tenure',audit)
+    if issues:
+        notify_formatter_diagnostic(client,'WARNING','One or more skill durations could not be source-verified; unverified dates left blank.',raw_text=raw_text,technical_details='\n'.join(issues))
+    return result
+
+
 def _resilient_source_fidelity_fallback(data, raw_text, client_name, strict_error):
     """
     v55 Submission Mode fallback.
@@ -6687,7 +7111,7 @@ def _strict_qa_mode_enabled():
     return str(value).strip().casefold() in {"1", "true", "yes", "on", "enabled"}
 
 
-def enforce_source_fidelity(data, raw_text, client_name="Resume Formatter"):
+def enforce_source_fidelity(data, raw_text, client_name="Resume Formatter", intermediate_only=False):
     """
     v55 production policy:
       1. Run the existing strict verifier unchanged.
@@ -6695,11 +7119,14 @@ def enforce_source_fidelity(data, raw_text, client_name="Resume Formatter"):
       3. For structural/coverage uncertainty, rebuild historical content from exact
          source blocks and continue with a visible warning + private diagnostic.
     """
+    data = _v86_recover_date_first(data, raw_text, client_name)
     if _strict_qa_mode_enabled():
-        return _enforce_source_fidelity_strict(data, raw_text, client_name)
+        result = _enforce_source_fidelity_strict(data, raw_text, client_name)
+        return _v86_reconcile_role_context(result, raw_text, client_name)
 
     try:
-        return _enforce_source_fidelity_strict(data, raw_text, client_name)
+        result = _enforce_source_fidelity_strict(data, raw_text, client_name)
+        return _v86_reconcile_role_context(result, raw_text, client_name)
     except Exception as strict_error:
         if _is_fundamental_fidelity_failure(strict_error):
             # Let the client app's outer exception handler send the single fatal
@@ -6720,6 +7147,9 @@ def enforce_source_fidelity(data, raw_text, client_name="Resume Formatter"):
             ) from fallback_error
 
         warning_text = str(strict_error)
+        if intermediate_only:
+            warning_text = 'Deloitte intermediate extraction review (not final copied resume body): ' + warning_text
+            warnings.insert(0, 'The standard Deloitte renderer copies original Word body content independently. These actions affect the intermediate extraction used for tailoring, not the final copied body. Review the generated skills matrix separately.')
         diagnostic_lines = []
         seen_diagnostic_lines = set()
         for item in warnings[:32]:
@@ -6734,6 +7164,9 @@ def enforce_source_fidelity(data, raw_text, client_name="Resume Formatter"):
             raw_text=raw_text,
             technical_details="\n".join(diagnostic_lines[:32]),
         )
+        if intermediate_only:
+            st.warning("⚠️ Deloitte intermediate extraction review: original resume body is copied independently. Review generated summary and matrix; see QA email for details.")
+            return recovered
         st.warning(
             "⚠️ Source-structure QA warning: the strict audit could not perfectly reconcile "
             "this resume's formatting. The formatter switched to Submission Mode, kept only "
@@ -7628,6 +8061,14 @@ def _prepare_bnsf_interview_section(doc, mapping):
 
 def process_word_doc(temp_path, mapping, out_path):
     doc = docx.Document(temp_path)
+    # v86: reviewed client mappings explicitly supply status. Other clients retain v84.
+    if mapping.get("_V86ReviewedTemplate"):
+        for table in doc.tables:
+            for row in table.rows:
+                for i in range(1,4):
+                    if f"{{{{School{i}}}}}".casefold() in " ".join(c.text for c in row.cells).casefold() and len(row.cells)>=3 and f"DegreeStatus{i}" in mapping:
+                        navy_set_cell_text_preserve_format(row.cells[2], mapping[f"DegreeStatus{i}"])
+                        break
     expand_experience_placeholders(doc, mapping)
     _prepare_fannie_interview_section(doc, mapping)
     _prepare_bnsf_interview_section(doc, mapping)
@@ -7679,7 +8120,7 @@ def process_word_doc(temp_path, mapping, out_path):
         # heading/decorative rules may live in tables/shapes rather than normal
         # paragraphs, so remove the entire trailing section from the heading onward.
         trailing_qa_removed = False
-        if "FormerCapitalOne" in mapping or "FormerBNSF" in mapping or "FormerFM" in mapping:
+        if "FormerCapitalOne" in mapping or "FormerBNSF" in mapping or "FormerFM" in mapping or "_V86ReviewedTemplate" in mapping:
             trailing_qa_removed = _remove_trailing_document_section(
                 doc,
                 "SUPPLIER TECHNICAL INTERVIEW RESULTS",
@@ -21331,7 +21772,7 @@ def capital_one_summary_style_issues(summary_data, raw_text):
                             f"{key} changes the source-stated total experience from '{source_years_claim}' to '{claim}'"
                         )
 
-    return issues
+    return issues + _v86_imperative_issues(summary_data, tuple(f"SUMMARY{i}" for i in range(1,5)))
 
 
 def capital_one_repair_summary_style(
@@ -21540,7 +21981,7 @@ def capital_one_app():
                     2. Company Name Cleaning: Display only the primary end-client/employer name that is explicitly supported by the resume. Remove trailing location text. When the resume explicitly labels an End Client/Client separately from a staffing/vendor company, use that stated client name. Do NOT guess or invent an end-client when the source does not identify one.
                     3. Education: Extract School and Degree.
                     4. Experience: Company, Title, Bullets (LIST), Environment (String, optional), Dates.
-                        - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
+                        - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Preserve named role subsection headings, project labels and short narrative context in their source order. For a table layout with dates/location in one cell and title / employer in another, pair only the same row/cell group. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
                         - For 'Dates', preserve the date precision from the original resume. If a role lists only years, return only those years (for example, "2018 - 2020"). NEVER invent January, "01", or any other month. If month + year are present, preserve them; mixed-precision ranges must stay mixed.
                         - For 'Title', preserve the actual job title wording. Remove only clearly extraneous employment-type suffixes (for example "- Contract", "(Contract)") or an explicit project/program/client qualifier (for example "Senior Developer - Starship Project" -> "Senior Developer"). Do NOT remove legitimate specialty/technology wording merely because the title contains a dash or parentheses.
                         - For 'Environment', you may ONLY extract this if the original resume explicitly uses the word "Environment:" or "Technologies:" at the bottom of the role. If those exact words are not there, you MUST leave it blank "". Do NOT auto-generate or compile an environment list from the bullet points.
@@ -21617,6 +22058,8 @@ def capital_one_app():
                         mapping[f"School{i}"] = clean_school(edu[i-1].get('School', '')) if i <= len(edu) else ""
                         mapping[f"Degree{i}"] = edu[i-1].get('Degree', '') if i <= len(edu) else ""
 
+                    _v86_apply_education_mapping(mapping, edu, raw_text, 'Capital One')
+
                     exp = data.get('Experience', [])
                     for i in range(1, max(7, len(exp)) + 1):
                         if i <= len(exp):
@@ -21672,9 +22115,9 @@ def capital_one_app():
                             ========================
                             - EXACTLY 4 items
                             - Prioritize the specific "Must-Have" technologies.
-                            - Use only tools explicitly mentioned in resume/Q&A/notes
+                            - Use only tools explicitly supported by the resume or actual candidate ANSWERS; job/manager notes and question wording are not candidate evidence.
                             Format: "Skill Area (Tool1, Tool2, Tool3, Tool4)"
-                            Years format: "X+ years, current" OR "X+ years, {_formatter_current_year()}"
+                            Years format: "X+ years, current" OR "X+ years, YYYY" (actual last-used year), or empty when unverified.
 
                             ========================
                             🚨 ZERO-TOLERANCE HALLUCINATION RULES (CRITICAL)
@@ -21725,6 +22168,8 @@ def capital_one_app():
                             Resume:
                             {raw_text}
                             """
+                            v86_timeline = _v86_dated_timeline(exp, raw_text)
+                            summary_prompt = _v86_skill_prompt(summary_prompt, v86_timeline, 4)
                             time.sleep(2) 
                             summary_data = {}
                             
@@ -21771,6 +22216,7 @@ def capital_one_app():
                                 qa_text=qa_text,
                             )
 
+                            summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'Capital One')
                             mapping["SUMMARY1"] = capital_one_clean_summary_style(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = capital_one_clean_summary_style(summary_data.get("SUMMARY2", ""))
                             mapping["SUMMARY3"] = capital_one_clean_summary_style(summary_data.get("SUMMARY3", ""))
@@ -22345,7 +22791,7 @@ def cbre_app():
                     2. Company Name Cleaning: Display only the primary end-client/employer name that is explicitly supported by the resume. Remove trailing location text. When the resume explicitly labels an End Client/Client separately from a staffing/vendor company, use that stated client name. Do NOT guess or invent an end-client when the source does not identify one.
                     3. Education: Extract School and Degree.
                     4. Experience: Company, Title, Bullets (LIST), Environment (String, optional), Dates.
-                        - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
+                        - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Preserve named role subsection headings, project labels and short narrative context in their source order. For a table layout with dates/location in one cell and title / employer in another, pair only the same row/cell group. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
                         - For 'Dates', preserve the date precision from the original resume. If a role lists only years, return only those years (for example, "2018 - 2020"). NEVER invent January, "01", or any other month. If month + year are present, preserve them; mixed-precision ranges must stay mixed.
                         - For 'Title', preserve the actual job title wording. Remove only clearly extraneous employment-type suffixes (for example "- Contract", "(Contract)") or an explicit project/program/client qualifier (for example "Senior Developer - Starship Project" -> "Senior Developer"). Do NOT remove legitimate specialty/technology wording merely because the title contains a dash or parentheses.
                         - For 'Environment', you may ONLY extract this if the original resume explicitly uses the word "Environment:" or "Technologies:" at the bottom of the role. If those exact words are not there, you MUST leave it blank "". Do NOT auto-generate or compile an environment list from the bullet points.
@@ -22422,6 +22868,8 @@ def cbre_app():
                         mapping[f"School{i}"] = clean_school(edu[i-1].get('School', '')) if i <= len(edu) else ""
                         mapping[f"Degree{i}"] = edu[i-1].get('Degree', '') if i <= len(edu) else ""
 
+                    _v86_apply_education_mapping(mapping, edu, raw_text, 'CBRE')
+
                     exp = data.get('Experience', [])
                     for i in range(1, max(7, len(exp)) + 1):
                         if i <= len(exp):
@@ -22462,7 +22910,7 @@ def cbre_app():
                             - LEADERSHIP VERBS: Use high-authority active verbs (e.g., 'Engineered', 'Optimized', 'Architected', 'Spearheaded').
                             - Do NOT use generic filler: "strong background," "highly experienced," "positions them uniquely."
                             - MODERN SUMMARY GUARDRAILS: Never use progressive experience, Bring/Brings, Offers, Possesses, proven track record, results-driven, seasoned, adept at, Day 1, will deliver, immediate value/asset, perfect fit, excellent fit, or "aligned to the role's needs" phrasing.
-                            - EVIDENCE-FIRST: Describe demonstrated past/current experience rather than commands, promises, or predictions. Do not begin a bullet with Deliver or Resolve.
+                            - EVIDENCE-FIRST: Describe demonstrated past/current experience rather than commands, promises, or predictions. Do not begin a bullet with an imperative, e.g. Apply, Support, Develop, Manage, Deliver, Resolve; write factual noun phrases or past/current descriptive statements.
                             - PUNCTUATION: Do not use em dashes in generated summary text. Use commas, colons, semicolons, parentheses, or standard hyphens.
                             - Do NOT repeat or restate the job description.
 
@@ -22478,9 +22926,9 @@ def cbre_app():
                             ========================
                             - EXACTLY 4 items
                             - Prioritize the specific "Must-Have" technologies.
-                            - Use only tools explicitly mentioned in resume/Q&A/notes
+                            - Use only tools explicitly supported by the resume or actual candidate ANSWERS; job/manager notes and question wording are not candidate evidence.
                             Format: "Skill Area (Tool1, Tool2, Tool3, Tool4)"
-                            Years format: "X+ years, current" OR "X+ years, {_formatter_current_year()}"
+                            Years format: "X+ years, current" OR "X+ years, YYYY" (actual last-used year), or empty when unverified.
 
                             ========================
                             🚨 ZERO-TOLERANCE HALLUCINATION RULES (CRITICAL)
@@ -22531,6 +22979,8 @@ def cbre_app():
                             Resume:
                             {raw_text}
                             """
+                            v86_timeline = _v86_dated_timeline(exp, raw_text)
+                            summary_prompt = _v86_skill_prompt(summary_prompt, v86_timeline, 4)
                             time.sleep(2) 
                             summary_data = {}
                             
@@ -22571,6 +23021,7 @@ def cbre_app():
                                 client_label="CBRE",
                             )
 
+                            summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'CBRE')
                             mapping["SUMMARY1"] = _modern_summary_clean_text(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = _modern_summary_clean_text(summary_data.get("SUMMARY2", ""))
                             mapping["SUMMARY3"] = _modern_summary_clean_text(summary_data.get("SUMMARY3", ""))
@@ -22998,7 +23449,7 @@ def bnsf_app():
                     2. Company Name Cleaning: Display only the primary end-client/employer name that is explicitly supported by the resume. Remove trailing location text. When the resume explicitly labels an End Client/Client separately from a staffing/vendor company, use that stated client name. Do NOT guess or invent an end-client when the source does not identify one.
                     3. Education: Extract School and Degree.
                     4. Experience: Company, Title, Bullets (LIST), Environment (String, optional), Dates.
-                        - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
+                        - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Preserve named role subsection headings, project labels and short narrative context in their source order. For a table layout with dates/location in one cell and title / employer in another, pair only the same row/cell group. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
                         - DATED ROLE HEADERS: Treat EACH distinct dated experience header as a separate role, even when adjacent roles have nearly identical Microsoft 365/identity responsibilities, similar titles, or the same employer/client ecosystem. Do NOT merge or skip a middle role because its technologies overlap the roles above or below it. Before returning JSON, count the distinct dated role headers in Professional Experience and verify that Experience contains one object for every one of them in source order.
                         - For 'Dates', preserve the date precision from the original resume. If a role lists only years, return only those years (for example, "2018 - 2020"). NEVER invent January, "01", or any other month. If month + year are present, preserve them; mixed-precision ranges must stay mixed.
                         - For 'Title', preserve the actual job title wording. Remove only clearly extraneous employment-type suffixes (for example "- Contract", "(Contract)") or an explicit project/program/client qualifier (for example "Senior Developer - Starship Project" -> "Senior Developer"). Do NOT remove legitimate specialty/technology wording merely because the title contains a dash or parentheses.
@@ -23083,6 +23534,8 @@ def bnsf_app():
                         mapping[f"School{i}"] = clean_school(edu[i-1].get('School', '')) if i <= len(edu) else ""
                         mapping[f"Degree{i}"] = edu[i-1].get('Degree', '') if i <= len(edu) else ""
 
+                    _v86_apply_education_mapping(mapping, edu, raw_text, 'BNSF')
+
                     exp = data.get('Experience', [])
                     for i in range(1, max(7, len(exp)) + 1):
                         if i <= len(exp):
@@ -23125,7 +23578,7 @@ def bnsf_app():
                             - LEADERSHIP VERBS: Use high-authority active verbs (e.g., 'Engineered', 'Optimized', 'Architected', 'Spearheaded').
                             - Do NOT use generic filler: "strong background," "highly experienced," "positions them uniquely."
                             - MODERN SUMMARY GUARDRAILS: Never use progressive experience, Bring/Brings, Offers, Possesses, proven track record, results-driven, seasoned, adept at, Day 1, will deliver, immediate value/asset, perfect fit, excellent fit, or "aligned to the role's needs" phrasing.
-                            - EVIDENCE-FIRST: Describe demonstrated past/current experience rather than commands, promises, or predictions. Do not begin a bullet with Deliver or Resolve.
+                            - EVIDENCE-FIRST: Describe demonstrated past/current experience rather than commands, promises, or predictions. Do not begin a bullet with an imperative, e.g. Apply, Support, Develop, Manage, Deliver, Resolve; write factual noun phrases or past/current descriptive statements.
                             - PUNCTUATION: Do not use em dashes in generated summary text. Use commas, colons, semicolons, parentheses, or standard hyphens.
                             - Do NOT repeat or restate the job description.
 
@@ -23141,9 +23594,9 @@ def bnsf_app():
                             ========================
                             - EXACTLY 4 items
                             - Prioritize the specific "Must-Have" technologies.
-                            - Use only tools explicitly mentioned in resume/Q&A/notes
+                            - Use only tools explicitly supported by the resume or actual candidate ANSWERS; job/manager notes and question wording are not candidate evidence.
                             Format: "Skill Area (Tool1, Tool2, Tool3, Tool4)"
-                            Years format: "X+ years, current" OR "X+ years, {_formatter_current_year()}"
+                            Years format: "X+ years, current" OR "X+ years, YYYY" (actual last-used year), or empty when unverified.
 
                             ========================
                             🚨 ZERO-TOLERANCE HALLUCINATION RULES (CRITICAL)
@@ -23194,6 +23647,8 @@ def bnsf_app():
                             Resume:
                             {raw_text}
                             """
+                            v86_timeline = _v86_dated_timeline(exp, raw_text)
+                            summary_prompt = _v86_skill_prompt(summary_prompt, v86_timeline, 4)
                             time.sleep(2) 
                             summary_data = {}
                             
@@ -23234,6 +23689,7 @@ def bnsf_app():
                                 client_label="BNSF",
                             )
 
+                            summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'BNSF')
                             mapping["SUMMARY1"] = _bnsf_clean_summary_style(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = _bnsf_clean_summary_style(summary_data.get("SUMMARY2", ""))
                             mapping["SUMMARY3"] = _bnsf_clean_summary_style(summary_data.get("SUMMARY3", ""))
@@ -23383,7 +23839,7 @@ def dallas_generic_app():
                         - Return "Pursuing" if the resume indicates ongoing study, contains the word "Pursuing", "In-progress", or lists a graduation date in the future (relative to {_formatter_current_month_year()}).
                         - If completion cannot be established from the resume, return "". Never guess completion.
                     4. Experience: Company, Title, Bullets (LIST), Environment (String, optional), Dates.
-                        - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
+                        - SOURCE FIDELITY: Bullets are extraction-only historical content. Preserve every substantive source bullet/experience paragraph in ORIGINAL ORDER. One source item must remain one output item. NEVER rewrite, improve grammar, summarize, merge, split, omit, add, or reorder work-history content. Preserve named role subsection headings, project labels and short narrative context in their source order. For a table layout with dates/location in one cell and title / employer in another, pair only the same row/cell group. Return EVERY professional role shown in the source, including abbreviated or undated roles under Additional Experience, Earlier Experience, Prior Experience, or similar sections. If an abbreviated role has no source dates or bullets, keep Dates blank and Bullets empty rather than omitting the role.
                         - For 'Dates', preserve the date precision from the original resume. If a role lists only years, return only those years (for example, "2018 - 2020"). NEVER invent January, "01", or any other month. If month + year are present, preserve them; mixed-precision ranges must stay mixed.
                         - For 'Title', preserve the actual job title wording. Remove only clearly extraneous employment-type suffixes (for example "- Contract", "(Contract)") or an explicit project/program/client qualifier (for example "Senior Developer - Starship Project" -> "Senior Developer"). Do NOT remove legitimate specialty/technology wording merely because the title contains a dash or parentheses.
                         - For 'Environment', you may ONLY extract this if the original resume explicitly uses the word "Environment:" or "Technologies:" at the bottom of the role. If those exact words are not there, you MUST leave it blank "". Do NOT auto-generate or compile an environment list from the bullet points.
@@ -23461,6 +23917,8 @@ def dallas_generic_app():
                         mapping[f"Degree{i}"] = edu[i-1].get('Degree', '') if i <= len(edu) else ""
                         mapping[f"DegreeStatus{i}"] = edu[i-1].get('DegreeStatus', '') if i <= len(edu) else ""
 
+                    _v86_apply_education_mapping(mapping, edu, raw_text, 'Dallas Generic')
+
                     exp = data.get('Experience', [])
                     for i in range(1, max(7, len(exp)) + 1):
                         if i <= len(exp):
@@ -23501,7 +23959,7 @@ def dallas_generic_app():
                             - LEADERSHIP VERBS: Use high-authority active verbs (e.g., 'Engineered', 'Optimized', 'Architected', 'Spearheaded').
                             - Do NOT use generic filler: "strong background," "highly experienced," "positions them uniquely."
                             - MODERN SUMMARY GUARDRAILS: Never use progressive experience, Bring/Brings, Offers, Possesses, proven track record, results-driven, seasoned, adept at, Day 1, will deliver, immediate value/asset, perfect fit, excellent fit, or "aligned to the role's needs" phrasing.
-                            - EVIDENCE-FIRST: Describe demonstrated past/current experience rather than commands, promises, or predictions. Do not begin a bullet with Deliver or Resolve.
+                            - EVIDENCE-FIRST: Describe demonstrated past/current experience rather than commands, promises, or predictions. Do not begin a bullet with an imperative, e.g. Apply, Support, Develop, Manage, Deliver, Resolve; write factual noun phrases or past/current descriptive statements.
                             - PUNCTUATION: Do not use em dashes in generated summary text. Use commas, colons, semicolons, parentheses, or standard hyphens.
                             - Do NOT repeat or restate the job description.
 
@@ -23517,9 +23975,9 @@ def dallas_generic_app():
                             ========================
                             - EXACTLY 4 items
                             - Prioritize the specific "Must-Have" technologies.
-                            - Use only tools explicitly mentioned in resume/Q&A/notes
+                            - Use only tools explicitly supported by the resume or actual candidate ANSWERS; job/manager notes and question wording are not candidate evidence.
                             Format: "Skill Area (Tool1, Tool2, Tool3, Tool4)"
-                            Years format: "X+ years, current" OR "X+ years, {_formatter_current_year()}"
+                            Years format: "X+ years, current" OR "X+ years, YYYY" (actual last-used year), or empty when unverified.
 
                             ========================
                             🚨 ZERO-TOLERANCE HALLUCINATION RULES (CRITICAL)
@@ -23570,6 +24028,8 @@ def dallas_generic_app():
                             Resume:
                             {raw_text}
                             """
+                            v86_timeline = _v86_dated_timeline(exp, raw_text)
+                            summary_prompt = _v86_skill_prompt(summary_prompt, v86_timeline, 4)
                             time.sleep(2) 
                             summary_data = {}
                             
@@ -23610,6 +24070,7 @@ def dallas_generic_app():
                                 client_label="Dallas Generic",
                             )
 
+                            summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'Dallas Generic')
                             mapping["SUMMARY1"] = _modern_summary_clean_text(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = _modern_summary_clean_text(summary_data.get("SUMMARY2", ""))
                             mapping["SUMMARY3"] = _modern_summary_clean_text(summary_data.get("SUMMARY3", ""))
@@ -25800,6 +26261,13 @@ def process_deloitte_doc(template_path, mapping, resume_path, output_path):
     # can never trigger the boundary.
     deloitte_body_headings = {
         "technical skills",
+        "core technical skills", "core skills", "key skills", "software skills",
+        "technical proficiency", "technical proficiencies", "technical capabilities",
+        "technical expertise", "areas of expertise", "professional accomplishments", "awards & recognition", "awards and recognition", "selected results", "professional achievements",
+        "professional training & certifications", "professional training and certifications",
+        "certifications & professional development", "certifications and professional development",
+        "professional development & training", "professional development", "training & certifications",
+        "other skills & experience", "technical & manufacturing skills", "selected achievements",
         "skills",
         "core competencies",
         "competencies",
@@ -25841,23 +26309,41 @@ def process_deloitte_doc(template_path, mapping, resume_path, output_path):
             continue
 
         # Primary boundary: an exact, standalone body section heading.
-        if deloitte_section_heading_key(element_text) in deloitte_body_headings:
+        heading_keys = [deloitte_section_heading_key(element_text)]
+        if element.tag.rsplit('}',1)[-1] == 'tbl':
+            # First nonempty table paragraph can be a standalone section heading.
+            for para in element.xpath('.//w:p'):
+                visible = _xml_text(para)
+                if visible.strip():
+                    heading_keys.append(deloitte_section_heading_key(visible))
+                    break
+        if any(key in deloitte_body_headings for key in heading_keys):
             start_index = idx
             break
 
         # Conservative fallback for resumes without any recognized section heading.
         # This remains source-anchored to the first verified role metadata and is
         # evaluated only after exact heading detection fails up to this point.
-        if (company1 and company1 in normalized) or (title1 and title1 in normalized):
-            start_index = idx
-            break
+        if company1 and title1 and len(element_text) <= 250:
+            nearby = " ".join(_normalize_source_match(_xml_text(e)) for e in body_elements[idx:idx+3])
+            if (company1 in normalized or title1 in normalized) and company1 in nearby and title1 in nearby and (re.search(_FANNIE_RANGE_PATTERN, nearby, re.I) or normalized in {company1,title1}):
+                start_index = idx
+                break
 
+    if start_index is None:
+        # Preserve v84's last-resort source anchor for unfamiliar headerless layouts.
+        for idx, element in enumerate(body_elements):
+            normalized = _normalize_source_match(_xml_text(element))
+            if (company1 and company1 in normalized) or (title1 and title1 in normalized):
+                start_index = idx
+                break
     if start_index is None:
         raise RuntimeError(
             "Deloitte source-fidelity check could not locate the beginning of the original "
             "resume body. No document was created because silently omitting work history is unsafe."
         )
 
+    _v86_record('Deloitte','copied_body_boundary', {'start_element':start_index, 'start_text':_xml_text(body_elements[start_index])[:250], 'copied_elements':len(body_elements)-start_index})
     for element in body_elements[start_index:]:
         clean_el = clean_xml_element(deepcopy(element))
         elements_to_copy.append(clean_el)
@@ -26079,7 +26565,7 @@ def deloitte_app():
                             else:
                                 raise e
 
-                    data = enforce_source_fidelity(data, raw_text, 'Deloitte')
+                    data = enforce_source_fidelity(data, raw_text, 'Deloitte', intermediate_only=not is_deloitte_rfp)
 
                     ai_name = str(data.get('FullName', '') or '').strip()
                     final_name = Legal_Name.strip() if Legal_Name.strip() else ai_name
@@ -26386,7 +26872,7 @@ def deloitte_app():
                                 ========================
                                 - These rules apply ONLY to YEARS1 through YEARS8 in the Skills Matrix, not to SUMMARY1-SUMMARY5.
                                 - Use {_formatter_current_month_year()} as the current date.
-                                - STRICT MATH (DATE-DRIVEN ONLY): Calculate years strictly based on the earliest chronological date provided in the 'Professional Experience'. Round DOWN to the nearest whole year.
+                                - STRICT MATH (DATE-DRIVEN ONLY): Calculate years only from dated roles with specific evidence for this skill. Exclude gaps and unrelated roles; count overlapping periods once. Round DOWN to the nearest whole year.
 
                                 ========================
                                 OUTPUT FORMAT (STRICT)
@@ -26440,6 +26926,8 @@ def deloitte_app():
                                 Resume:
                                 {raw_text}
                                 """
+                                v86_timeline = _v86_dated_timeline(exp, raw_text)
+                                summary_prompt = _v86_skill_prompt(summary_prompt, v86_timeline, 8, matrix=True)
                                 time.sleep(2) 
                                 summary_data = {}
                                 
@@ -26470,6 +26958,7 @@ def deloitte_app():
                                         else:
                                             raise api_e
 
+                                summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, "Deloitte", count=8, matrix=True)
                                 mapping["SUMMARY1"] = deloitte_clean_summary_style(summary_data.get("SUMMARY1", ""))
                                 mapping["SUMMARY2"] = deloitte_clean_summary_style(summary_data.get("SUMMARY2", ""))
                                 mapping["SUMMARY3"] = deloitte_clean_summary_style(summary_data.get("SUMMARY3", ""))
@@ -29444,6 +29933,8 @@ FULL ORIGINAL RESUME:
                         mapping[f"School{i}"] = ""
                         mapping[f"Degree{i}"] = ""
                         mapping[f"Completed{i}"] = ""
+
+                _v86_apply_education_mapping(mapping, education, raw_text, "Navy Federal")
 
                 # Work History: use the Navy-specific display transformation for
                 # proven condensed Earlier/Additional Experience while preserving all
