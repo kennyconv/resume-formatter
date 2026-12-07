@@ -1,3 +1,4 @@
+# v93: UI-only removal of decorative left-side blue accents from guidance and action hints.
 # v92: UI-only visual refinement: accessible guidance, section headings, field statuses and Deloitte example panels.
 # v91: Deloitte Skills Matrix UI guidance; one competency per line, with examples. No processing changes.
 # v90: UI-only readability, compact action buttons, screening guidance and visible Fannie requisition fields.
@@ -125,7 +126,7 @@ st.markdown("""
     .rf-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
     .rf-section-number { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 1.8rem; height: 1.8rem; border-radius: 7px; background: #133763; color: #fff; font-weight: 650; font-size: .88rem; }
     /* Explicit paired foreground/background colors for contrast in either theme. */
-    .rf-guidance { box-sizing: border-box; background: #F4F7FB; color: #313D4C; border: 1px solid #D8E2EE; border-left: 3px solid #245487; border-radius: 9px; padding: .72rem .9rem; font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
+    .rf-guidance { box-sizing: border-box; background: #F4F7FB; color: #313D4C; border: 1px solid #D8E2EE; border-radius: 9px; padding: .72rem .9rem; font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
     .rf-guidance p { color: #313D4C !important; margin: 0 !important; font-size: inherit; line-height: inherit; }
     .rf-guidance strong { color: #133763 !important; font-weight: 650; }
     .rf-guidance .rf-guidance-foot { margin-top: .45rem !important; }
@@ -140,7 +141,7 @@ st.markdown("""
     .rf-field-state.rf-edited { background: #EDF5F3; color: #20564A; border-color: #CFE3DD; }
     .rf-plain-hint { font-size: .875rem; line-height: 1.5; color: inherit; margin: 0; overflow-wrap: anywhere; }
     .rf-plain-hint strong { font-weight: 650; }
-    .rf-action-hint { border-left: 3px solid #245487; padding: .2rem 0 .2rem .75rem; font-size: .93rem; line-height: 1.45; color: inherit; }
+    .rf-action-hint { padding: .2rem 0; font-size: .93rem; line-height: 1.45; color: inherit; }
     .rf-action-hint strong { font-weight: 650; }
     .rf-matrix-guide { box-sizing: border-box; background: #FFFFFF; color: #313D4C; border: 1px solid #D8E2EE; border-radius: 10px; padding: .85rem .95rem; font-size: .9rem; line-height: 1.5; }
     .rf-matrix-guide p { color: #313D4C !important; margin: 0 0 .6rem !important; font-size: inherit; line-height: inherit; }
@@ -4314,7 +4315,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v92"
+_FORMATTER_BUILD_VERSION = "v93"
 
 
 def _formatter_source_filename(raw_text=""):
