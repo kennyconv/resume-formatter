@@ -8,3 +8,4 @@ pdfservices-sdk
 pandas
 st-gsheets-connection
 openai
+PyMuPDF
