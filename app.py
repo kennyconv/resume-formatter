@@ -1,3 +1,4 @@
+# v96: remove Capital One review acknowledgment checkbox; preserve all confirmation and validation logic.
 # v95: scoped academic/source ownership corrections and actionable submission review.
 # v94: UI-only spacing refinement across shared guidance, statuses, action hints and section-adjacent alerts.
 # v93: UI-only removal of decorative left-side blue accents from guidance and action hints.
@@ -4357,7 +4358,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v95"
+_FORMATTER_BUILD_VERSION = "v96"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -22701,11 +22702,9 @@ def _v95_capital_result(resume_file):
                         if new!=old:
                             mapping[field]=new
                             corrections.append(dict(field=field,label=item['label'],original=old,confirmed=new,source='Recruiter confirmation' if new and not _v95_missing(new) else 'Left unresolved'))
-                    acknowledged=st.checkbox('I confirm that any values I entered are verified. I will review any unresolved items before submission.',key='v95_ack_'+pending['run_id'])
                     clicked=st.form_submit_button('Generate Final PDF',type='primary')
-                    if clicked and not acknowledged:st.error('Please confirm the review acknowledgment first.')
                     if clicked and invalid:st.error('Enter a valid duration and last-used year, or leave the unconfirmed value blank: '+', '.join(invalid))
-                    submit=clicked and acknowledged and not invalid
+                    submit=clicked and not invalid
         if submit:
             try:
                 with st.spinner('Creating final submission...'):
