@@ -1,3 +1,4 @@
+# v97: scoped PDF integrity, ADUSA dated evidence, BNSF ownership and Deloitte body QA.
 # v96: remove Capital One review acknowledgment checkbox; preserve all confirmation and validation logic.
 # v95: scoped academic/source ownership corrections and actionable submission review.
 # v94: UI-only spacing refinement across shared guidance, statuses, action hints and section-adjacent alerts.
@@ -415,6 +416,8 @@ def _apply_modern_summary_guardrails_nonfatal(
     reviewed = str(client_label).casefold() in _V86_STRUCTURED
     if reviewed:
         issues += _v86_imperative_issues(data, summary_keys)
+    if str(client_label).casefold() == "adusa":
+        issues += _v97_adusa_style_issues(data, summary_keys)
     if not issues:
         return data
 
@@ -474,7 +477,7 @@ Return ONLY valid JSON:
             candidate = dict(data)
             for key in summary_keys:
                 candidate[key] = _modern_summary_clean_text(repaired.get(key, ""))
-            if not _modern_summary_style_issues(candidate, summary_keys) and (not reviewed or not _v86_imperative_issues(candidate, summary_keys)):
+            if not _modern_summary_style_issues(candidate, summary_keys) and (not reviewed or not _v86_imperative_issues(candidate, summary_keys)) and (str(client_label).casefold() != "adusa" or not _v97_adusa_style_issues(candidate, summary_keys)):
                 return candidate
         except Exception:
             pass
@@ -3840,6 +3843,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
             title
             and not _source_supports_display_value(title, blocks)
             and not _source_supports_split_job_title(title, blocks)
+            and not (str(client_name).casefold()=='deloitte' and _v97_composite_title(company,title,blocks))
         ):
             raise RuntimeError(
                 f"{client_name} source-fidelity check could not verify job title for role {role_num}: {title}"
@@ -4358,7 +4362,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v96"
+_FORMATTER_BUILD_VERSION = "v97"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4899,7 +4903,7 @@ def notify_formatter_usage(
         body_lines.extend(["", "FREDDIE TAILORING / VNDLY QA DETAILS:",
                            json.dumps(state["freddie_qa_details"], ensure_ascii=False, indent=2, default=str)])
     if state.get("v86_qa_details"):
-        body_lines.extend(["", "V88 PRODUCTION QA DETAILS:", json.dumps(state["v86_qa_details"], ensure_ascii=False, indent=2, default=str)])
+        body_lines.extend(["", "PRODUCTION QA DETAILS:", json.dumps(state["v86_qa_details"], ensure_ascii=False, indent=2, default=str)])
     if warnings:
         body_lines.extend(["", "WARNINGS RECORDED DURING THIS RUN:"])
         for index, warning in enumerate(warnings, start=1):
@@ -6521,8 +6525,8 @@ def _fannie_safe_years_display(value):
 # ====================================================================
 # v86: scoped production-audit corrections (not used by Fannie/Freddie).
 # ====================================================================
-_V86_REVIEWED = {'dallas generic', 'bnsf', 'capital one', 'cbre', 'deloitte', 'navy federal'}
-_V86_STRUCTURED = {'dallas generic', 'bnsf', 'capital one', 'cbre'}
+_V86_REVIEWED = {'dallas generic', 'bnsf', 'capital one', 'cbre', 'deloitte', 'navy federal', 'adusa'}
+_V86_STRUCTURED = {'dallas generic', 'bnsf', 'capital one', 'cbre', 'adusa'}
 
 
 def _v86_imperative_issues(payload, keys):
@@ -6820,6 +6824,7 @@ def _v86_apply_education_mapping(mapping, education, raw_text, client):
     for i,item in enumerate((education or [])[:3],1):
         if not isinstance(item,dict):continue
         status,evidence=_v86_education_status(item,raw_text)
+        if str(client).casefold()=='adusa' and not _has_formal_academic_credential_signal(item.get('Degree','')):status=''
         # Explicit source negative overrides any original extracted answer.
         # Unknown stays blank; never inherit template Yes.
         mapping[f'DegreeStatus{i}']=status
@@ -6981,7 +6986,8 @@ def _v87_repair_missing_skill_proposals(payload, timeline, raw_text, client_labe
         keys[f'YEARS{i}']=''
     audit={'attempted_rows':[r['row'] for r in pending],'recovered':{},'unresolved':[],'skipped_inventory_only_rows':inventory_only}
     if not pending:
-        if inventory_only:_v86_record(client_label,'missing_tenure_proposal_repair',audit)
+        if inventory_only or str(client_label).casefold() in _V97_CLIENTS:
+            _v86_record(client_label,'missing_tenure_proposal_repair',audit)
         return result
     try:
         prompt=("Estimate ONLY the missing skill-duration proposals below from the verified source excerpts and role dates. "
@@ -7189,6 +7195,7 @@ def _resilient_source_fidelity_fallback(data, raw_text, client_name, strict_erro
         if title and not (
             _source_supports_display_value(title, blocks)
             or _source_supports_split_job_title(title, blocks)
+            or (str(client_name).casefold()=='deloitte' and _v97_composite_title(company,title,blocks))
         ):
             warnings.append(f"Role {role_num}: unsupported title removed: {title}")
             fallback_actions.append(f"Role {role_num}: unsupported title removed")
@@ -22578,6 +22585,13 @@ def _v95_review_items(mapping, client, rendered_path=None, include_warnings=True
                 add('manual','Skills matrix','Review the requested skills and add only candidate-supported entries.')
             if re.search(r'(?:inventory|rendered job title).*manual review|could not verify degree|could not verify school name',msg,re.I) and not (extra and re.search(r'could not verify (?:degree|school name)',msg,re.I)) and not any(x['label']==msg for x in items):
                 add('manual',msg,'Review the corresponding source information before submission.')
+    if str(client).casefold() in _V97_CLIENTS:
+        if client=='BNSF' and 'BillRate' in mapping and _v95_missing(mapping.get('BillRate')):
+            add('manual','Bill Rate','Confirm and enter the required BNSF bill rate before submitting.')
+        if include_warnings:
+            for note in (_formatter_active_run(client) or {}).get('v86_qa_details',{}).get('v97_review_items',[]):
+                if note not in items:items.append(note)
+        items=_v97_dedupe_review(items)
     return items
 
 
@@ -23134,6 +23148,641 @@ def capital_one_app():
 # ====================================================================
 # --- 🟣 CLIENT APP 4: ADUSA 🟣 ---
 # ====================================================================
+# ====================================================================
+# v97: scoped PDF source integrity and ADUSA/BNSF/Deloitte reliability.
+# ====================================================================
+_V97_CLIENTS = {'adusa', 'bnsf', 'deloitte'}
+
+
+def _v97_text(value):
+    # Remove zero-width/discretionary layout characters only, not digits/letters.
+    return re.sub(r'\s+', ' ', re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '\ufffd', unicodedata.normalize('NFKC', str(value or '')).replace('\u200b','').replace('\u00ad','').replace('\ufeff',''))).strip()
+
+
+def _v97_tokens(value):
+    return re.findall(r"[\w]+(?:[.,][0-9]+)*|%|\+", _v97_text(value).casefold())
+
+
+def _v97_heading(value):
+    t=_canonical_section_heading_text(_v97_text(value)).strip(' :').casefold()
+    compact=re.sub(r'[^a-z]','',t)
+    known=['education','experience','professional experience','work experience','skills','training and certifications','technical summary','core expertise','contact']
+    if re.fullmatch(r'[a-z ]+',t):
+        for h in known:
+            if compact==h.replace(' ',''):return h
+    return t
+
+
+def _v97_tail_heading(value):
+    return bool(re.fullmatch(r'(?:independent(?: software engineering)? projects|personal projects|academic projects|standalone projects|patents(?: & innovation)?|professional recognition(?: & service)?|awards(?: and recognition| & recognition)?|articles and case studies published|publications|independent learning|languages?|(?:technical )?skills|training (?:and|&) certifications|education(?: (?:and|&) (?:selected )?certifications)?|certifications|professional development(?: & training)?)',_v97_heading(value),re.I))
+
+
+def _v97_native_pdf(path):
+    """Independent layout text. PyMuPDF preferred; Poppler bbox fallback.
+    Never OCR or substitute a guessed digit. Return per-page visual text blocks.
+    """
+    pages=[]; backend=''
+    try:
+        import fitz
+        with fitz.open(path) as pdf:
+            for page in pdf:
+                blocks=[]
+                for b in page.get_text('dict',flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES).get('blocks',[]):
+                    if b.get('type')!=0:continue
+                    lines=[]
+                    for line in b.get('lines',[]):
+                        txt=''.join(span.get('text','') for span in line.get('spans',[]))
+                        if txt.strip(): lines.append((tuple(line['bbox']),txt))
+                    if lines:blocks.append((tuple(b['bbox']),lines))
+                if not blocks:
+                    # Some clipped/embedded fonts produce empty span dictionaries
+                    # even though MuPDF's block text is intact (observed in production).
+                    for b in page.get_text('blocks'):
+                        if b[6]!=0 or not b[4].strip():continue
+                        box=tuple(b[:4]);rows=[t for t in b[4].splitlines() if t.strip()];height=(box[3]-box[1])/max(1,len(rows))
+                        lines=[((box[0],box[1]+i*height,box[2],box[1]+(i+1)*height),t) for i,t in enumerate(rows)]
+                        if lines:blocks.append((box,lines))
+                pages.append(blocks)
+        backend='PyMuPDF'
+        # Some embedded fonts encode punctuation/space as an invalid control
+        # or a currency glyph within a word. Corroborate the exact visible line
+        # with Poppler's layout text without replacing reliable numeric content.
+        suspect=re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]|(?<=\w)€(?=\w)')
+        if any(suspect.search(t) for pg in pages for _,ls in pg for _,t in ls):
+            try:
+                layout=subprocess.run(['pdftotext','-layout','-enc','UTF-8',path,'-'],check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=45).stdout.decode('utf-8')
+                key=lambda x:re.sub(r'[^\w]','',unicodedata.normalize('NFKC',x).casefold())
+                candidates={}
+                for line in layout.splitlines():
+                    k=key(line)
+                    if k:candidates.setdefault(k,set()).add(line.strip())
+                corrected=[]
+                for pg in pages:
+                    blocks=[]
+                    for box,ls in pg:
+                        new=[]
+                        for lb,t in ls:
+                            if suspect.search(t):
+                                hit=candidates.get(key(t),set())
+                                if len(hit)==1:t=next(iter(hit))
+                            new.append((lb,t))
+                        blocks.append((box,new))
+                    corrected.append(blocks)
+                pages=corrected;backend+=' + Poppler punctuation cross-check'
+            except Exception:pass
+    except Exception:
+        try:
+            import xml.etree.ElementTree as ET
+            result=subprocess.run(['pdftotext','-bbox-layout','-enc','UTF-8',path,'-'],check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=45)
+            root=ET.fromstring(result.stdout)
+            pages=[]
+            def bbox(node):return tuple(float(node.attrib[k]) for k in ('xMin','yMin','xMax','yMax'))
+            for page in root.iter():
+                if page.tag.split('}')[-1]!='page':continue
+                blocks=[]
+                for block in page.iter():
+                    if block.tag.split('}')[-1]!='block':continue
+                    lines=[]
+                    for line in block.iter():
+                        if line.tag.split('}')[-1]!='line':continue
+                        txt=' '.join(''.join(w.itertext()) for w in line if w.tag.split('}')[-1]=='word')
+                        if txt.strip():lines.append((bbox(line),txt))
+                    if lines:blocks.append((bbox(block),lines))
+                pages.append(blocks)
+            backend='Poppler pdftotext'
+        except Exception as exc:
+            return [],'unavailable: '+type(exc).__name__,False
+    # Reject sparse/scanned/mixed-image pages, excessive replacement glyphs, or
+    # pages with no meaningful words. The Adobe representation remains available.
+    texts=[' '.join(t for _,ls in pg for _,t in ls) for pg in pages]
+    reliable=bool(texts) and all(len(re.findall(r'\b[A-Za-z]{2,}\b',t))>=12 for t in texts)
+    reliable=reliable and sum(t.count('\ufffd') for t in texts)<=max(1,sum(map(len,texts))//1000)
+    return pages,backend,reliable
+
+
+def _v97_order_page(blocks):
+    """A persistent, non-overlapping vertical gutter is evidence of columns.
+    Otherwise preserve visual top-to-bottom order; do not flatten text boxes.
+    """
+    if not blocks:return [],None
+    useful=[b for b in blocks if b[0][2]-b[0][0]>50]
+    candidates=sorted({round(b[0][0],1) for b in useful})
+    best=None
+    for cut in candidates:
+        left=[b for b in useful if b[0][2]<cut-12]
+        right=[b for b in useful if b[0][0]>=cut-2]
+        cross=[b for b in useful if b not in left and b not in right]
+        if len(left)<5 or len(right)<5 or len(cross)>1:continue
+        ly=(min(b[0][1] for b in left),max(b[0][3] for b in left)); ry=(min(b[0][1] for b in right),max(b[0][3] for b in right))
+        overlap=min(ly[1],ry[1])-max(ly[0],ry[0]);span=max(ly[1],ry[1])-min(ly[0],ry[0])
+        if span<=0 or overlap/span<.55:continue
+        score=overlap/span*min(len(left),len(right))
+        if best is None or score>best[0]:best=(score,cut)
+    if best:
+        cut=best[1]
+        left=[b for b in useful if b[0][2]<cut-12]
+        right=[b for b in useful if b[0][0]>=cut-2]
+        split=(max(b[0][2] for b in left)+min(b[0][0] for b in right))/2
+        return sorted(blocks,key=lambda b:(0 if b[0][0]<split else 1,b[0][1],b[0][0])),split
+    return sorted(blocks,key=lambda b:(round(b[0][1],1),b[0][0])),None
+
+
+def _v97_native_blocks(pages):
+    """Read visible lines in spatial order; reconstruct only demonstrable wraps.
+    A stable gutter keeps sidebar and main body separate. Explicit markers and
+    visual gaps define paragraph boundaries; exact source text is retained.
+    """
+    marker=re.compile(r'^\s*(?:[•●▪◦·›\uf02a\uf0b7\uf0a7\uf0d8]|["\u201c](?=\s))\s*')
+    date_only=re.compile(r'^(?:(?:[A-Za-z]{3,9}\s+)?(?:19|20)\d{2}|\d{1,2}/(?:19|20)\d{2})(?:\s*[-–—]\s*(?:(?:[A-Za-z]{3,9}\s+)?(?:19|20)\d{2}|\d{1,2}/(?:19|20)\d{2}|Present|Current))?$',re.I)
+    def heading(t):return _v97_tail_heading(t) or bool(re.fullmatch(r'(?:professional summary|executive summary|personal statement|about me|qualifications|(?:professional |work )?experience|employment history|core expertise|technical summary|technical skills|contact)',_v97_heading(t),re.I))
+    out=[]
+    for page_num,pg in enumerate(pages,1):
+        ordered,cut=_v97_order_page(pg)
+        records=[];glyphs=[]
+        for bi,(box,lines) in enumerate(pg):
+            whole=_v97_text(' '.join(t for _,t in lines))
+            if box[2]-box[0]<35 and re.fullmatch(r'[›•●▪◦\uf02a\uf0b7](?:\s*AI)?',whole):glyphs.append(box);continue
+            for lb,raw in lines:
+                t=_v97_text(raw)
+                if not t:continue
+                if re.fullmatch(r'[›•●▪◦\uf02a\uf0b7]',t):glyphs.append(lb);continue
+                records.append((lb,t,bi,0 if cut is None or box[0]<cut else 1))
+        records.sort(key=lambda r:(r[3],round(r[0][1],1),r[0][0]))
+        # Join same-baseline spans only when they are on the same visual row and
+        # not two distinct list items. Keep dates on the same row as role titles
+        # if separated by large whitespace, instead of gluing words together.
+        lines=[]
+        for lb,t,bi,col in records:
+            if lines:
+                pb,pt,pbi,pc=lines[-1]
+                if col==pc and bi==pbi and abs(lb[1]-pb[1])<2 and lb[0]>=pb[2]-2 and not marker.match(t):
+                    lines[-1]=((pb[0],min(pb[1],lb[1]),lb[2],max(pb[3],lb[3])),pt+' '+t,pbi,pc);continue
+            lines.append((lb,t,bi,col))
+        current=None;pending=None
+        def emit():
+            nonlocal current
+            if current:
+                current.pop('_last',None);current.pop('_block',None);current.pop('_col',None);out.append(current);current=None
+        for lb,raw,bi,col in lines:
+            t=raw;m=marker.match(t)
+            detached=any(abs(g[1]-lb[1])<6 and 0<=lb[0]-g[0]<60 for g in glyphs)
+            if m:t=t[m.end():].strip()
+            if not t:
+                emit();pending=(lb,col);continue
+            bullet=bool(m or detached or (pending and col==pending[1] and 0<=lb[1]-pending[0][1]<24))
+            pending=None
+            # Standalone graphic tags and page numbers are not responsibilities.
+            if re.fullmatch(r'(?:page\s+)?\d+(?:\s+of\s+\d+)?',t,re.I) and not re.fullmatch(r'(?:19|20)\d{2}',t):continue
+            special=heading(t) or bool(date_only.fullmatch(t))
+            # Source heading/footer should never be joined into a prior bullet.
+            if re.search(r'\bpage\s+\d+\s+of\s+\d+\b',t,re.I) and len(t)<100:emit();continue
+            join=False
+            if current and not bullet and not special and current['_col']==col:
+                prev=current['_last'];gap=lb[1]-prev[3];height=max(8,prev[3]-prev[1]);sameblock=bi==current['_block']
+                # Wrapped bullet: subsequent lines are indented or aligned and
+                # vertically adjacent. Do not absorb a new unindented heading.
+                not_ended=not re.search(r'[.!?]\s*$',current['text'])
+                indented=lb[0]>=current['bbox'][0]+4
+                aligned=abs(lb[0]-prev[0])<4
+                near=-height*.5<=gap<=max(8,height*.8)
+                if current['is_list'] and near and (indented or aligned or sameblock and abs(lb[0]-prev[0])<35) and (not_ended or indented and sameblock):join=True
+                elif not current['is_list'] and sameblock and near and not_ended and aligned and not heading(current['text']) and not date_only.fullmatch(current['text']):join=True
+            if join:
+                # Keep a source hyphen at a line break, without adding a space
+                # between the two parts of an explicitly hyphenated word.
+                current['text']+=('' if current['text'].endswith('-') and re.match(r'^[a-z]',t) else ' ')+t
+                current['_last']=lb;current['_block']=bi;current['bbox']=(current['bbox'][0],current['bbox'][1],max(current['bbox'][2],lb[2]),lb[3])
+            else:
+                emit();current={'text':t,'kind':'BODY_P','style':'Heading 1' if heading(t) else ('List Paragraph' if bullet else 'Normal'),'is_list':bullet,'page':page_num,'bbox':lb,'_last':lb,'_block':bi,'_col':col}
+            if special:emit()
+        emit()
+    from collections import Counter
+    counts=Counter(_normalize_source_match(b['text']) for b in out if len(b['text'])<110 and not b['is_list'])
+    filtered=[];seen=set()
+    for b in out:
+        k=_normalize_source_match(b['text'])
+        if counts[k]>1 and len({x['page'] for x in out if _normalize_source_match(x['text'])==k})>1 and b['bbox'][1]<100 and not re.search(r'\d{4}|experience|education|skills',k) and len(k.split())<=5:
+            if k in seen:continue
+            seen.add(k)
+        filtered.append(b)
+    return [dict(b,index=i) for i,b in enumerate(filtered)]
+
+
+def _v97_compare_pdf(native, converted):
+    from collections import Counter
+    n=Counter(_v97_tokens(native));c=Counter(_v97_tokens(converted))
+    coverage=sum((n&c).values())/max(1,sum(n.values()));precision=sum((n&c).values())/max(1,sum(c.values()))
+    critical=lambda t:Counter(re.sub(r'\s+','',x.casefold()) for x in re.findall(r'(?<!\w)\d+(?:[.,]\d+)*(?:\s*%|\+\s*years?|\s+years?)|\b(?:19|20)\d{2}\b',_v97_text(t),re.I))
+    missing=list((critical(native)-critical(converted)).elements());added=list((critical(converted)-critical(native)).elements())
+    # Check whole text phrases, not just unordered token counts. This detects
+    # wording corruption in an otherwise nearly identical ten-page document.
+    norm=lambda t:re.sub(r'[^\w]','',_v97_text(t).casefold())
+    whole=norm(converted);unmatched=[]
+    for line in str(native).splitlines():
+        k=norm(line)
+        if len(k)>=55 and k not in whole:unmatched.append(line[:180])
+    return {'native_token_coverage':round(coverage,4),'converted_token_precision':round(precision,4),'native_numbers_missing':missing[:40],'converted_numbers_added':added[:40],'unmatched_native_passages':unmatched[:20],'material':bool(coverage<.96 or precision<.96 or missing or added or len(unmatched)>0)}
+
+
+def _v97_register(text,blocks,path,source_format,**extra):
+    _SOURCE_FIDELITY_REGISTRY[_source_key(text)]=dict(blocks=blocks,file_path=path,source_format=source_format,**extra)
+    while len(_SOURCE_FIDELITY_REGISTRY)>20:_SOURCE_FIDELITY_REGISTRY.pop(next(iter(_SOURCE_FIDELITY_REGISTRY)))
+    return text
+
+
+def _v97_review_note(client,label,action):
+    state=_formatter_active_run(client)
+    if state is not None:
+        notes=state.setdefault('v86_qa_details',{}).setdefault('v97_review_items',[])
+        item={'kind':'manual','label':label,'action':action}
+        if item not in notes:notes.append(item)
+        st.session_state[_formatter_run_state_key(client)]=state
+
+
+def _v97_ingest(path,client,keep_word=False):
+    if os.path.splitext(path)[1].lower()!='.pdf':
+        raw=extract_text(path)
+        return (raw,_convert_legacy_doc_to_docx(path) if path.lower().endswith('.doc') else path) if keep_word else raw
+    converted_path=None;chosen_path=None
+    try:
+        pages,backend,reliable=_v97_native_pdf(path)
+        native_blocks=_v97_native_blocks(pages) if reliable else []
+        native='\n'.join(b['text'] for b in native_blocks)
+        try:
+            converted_path=_convert_pdf_to_docx_for_source(path)
+            converted,blocks=_extract_docx_source(converted_path,converted_from_pdf=True)
+        except Exception:
+            if not reliable or len(native_blocks)<2:raise
+            converted,blocks='',[]
+        if not reliable or len(native_blocks)<2:
+            if not converted.strip():raise RuntimeError('No reliable source text was extracted from this PDF.')
+            _v97_review_note(client,'Original PDF source verification','Independent PDF text was unavailable or incomplete. Compare the original PDF with the entire formatted document, particularly dates, metrics and work history, before submitting.')
+            _record_formatter_run_warning(client,'Independent native PDF verification unavailable.',backend)
+            audit={'backend':backend,'reliable_native':False,'selected':'Adobe conversion; manual review required'}
+            raw=_v97_register(converted,blocks,path,'pdf_via_adobe_docx',v97_native_verified=False)
+            chosen_path=converted_path
+        else:
+            audit=_v97_compare_pdf(native,converted);audit.update(backend=backend,reliable_native=True)
+            # Native recovery deliberately replaces the converted representation as
+            # a whole when passages/metrics differ; never mix mismatched role text.
+            if audit['material']:
+                raw=_v97_register(native,native_blocks,path,'pdf_native_verified_recovery',v97_native_verified=True,native_blocks=native_blocks)
+                audit['selected']='native layout text (material conversion discrepancy)'
+                if keep_word:
+                    tmp=tempfile.NamedTemporaryFile(prefix='v97_native_body_',suffix='.docx',delete=False);tmp.close();chosen_path=tmp.name
+                    _v97_native_doc(native_blocks,chosen_path)
+            else:
+                raw=_v97_register(converted,blocks,path,'pdf_via_adobe_docx',v97_native_verified=True,native_blocks=native_blocks)
+                audit['selected']='Adobe conversion (independently checked)';chosen_path=converted_path
+        if '\ufffd' in raw or re.search(r'(?<=\w)€(?=\w)',raw):
+            _v97_review_note(client,'PDF character encoding','Some source glyphs could not be independently decoded. Verify the affected punctuation/words against the visible original PDF.')
+            _record_formatter_run_warning(client,'Unresolved PDF glyph encoding.','Check replacement characters and unusual punctuation in the source recovery.')
+        _v86_record(client,'pdf_source_integrity',audit)
+        return (raw,chosen_path) if keep_word else raw
+    finally:
+        if converted_path and (not keep_word or chosen_path!=converted_path):
+            try:os.remove(converted_path)
+            except OSError:pass
+
+
+def _v97_native_doc(blocks,path):
+    d=docx.Document()
+    for b in blocks:
+        t=b['text'];p=d.add_paragraph(t)
+        if b.get('is_list'):p.style='List Bullet'
+        elif b.get('style')=='Heading 1':p.style='Heading 1'
+    d.save(path)
+
+
+def _v97_explicit_roles(raw,existing,client):
+    """Recover complete, strongly structured source role inventories. No fuzzy
+    employer substitutions, no inference from prose. For unfamiliar layouts,
+    keep existing strict/fallback processing and review any missing fields.
+    """
+    blocks=_source_blocks_for_text(raw)
+    start=next((i+1 for i,b in enumerate(blocks) if _v97_heading(b['text']) in {'professional experience','work experience','experience','employment history'}),None)
+    if start is None:return []
+    stop=next((i for i in range(start,len(blocks)) if _v97_tail_heading(blocks[i]['text'])),len(blocks))
+    title_signal=r'\b(?:engineer|engineering intern|designer|developer|architect|analyst|manager|director|specialist|consultant|lead|administrator|member of technical staff|professional)\b'
+    headers=[]
+    for i in range(start,stop):
+        b=blocks[i];t=b['text'];
+        if b.get('is_list') or len(t)>230:continue
+        title=company=dates='';end=i+1
+        pipe=[x.strip() for x in t.split('|')]
+        if len(pipe)>=3 and _fannie_parse_any_date_range(pipe[-1]) and re.search(title_signal,pipe[0],re.I):
+            title,company,dates=pipe[0],pipe[1],pipe[-1]
+            if ',' in company and re.search(r'\bdivision\b',company,re.I):company=company.split(',',1)[0].strip()
+        elif i+1<stop and _fannie_parse_any_date_range(blocks[i+1]['text']) and re.search(title_signal,t,re.I):
+            dates=blocks[i+1]['text'];end=i+2
+            m=re.match(r'^(.+?)\s+[-–—]\s+(.+)$',t)
+            if m and re.search(title_signal,m[1],re.I):
+                title=m[1];company=re.split(r'\s+/\s+',m[2],maxsplit=1)[0].strip()
+            elif i+2<stop and '·' in blocks[i+2]['text'] and not blocks[i+2].get('is_list'):
+                title=t;company=blocks[i+2]['text'].split('·')[0].strip();end=i+3
+        if not (title and company and dates and _v97_dates_valid(dates)):continue
+        # Require a short header and a real role descriptor, never a date in a bullet.
+        if len(title)>110 or len(company)>120 or re.search(r'[.!?]$',title) or re.search(r'\b(?:worked|built|led|designed|developed|implemented|managed)\b',title,re.I):continue
+        headers.append((i,end,{'Company':company,'Title':title,'Dates':dates,'Bullets':[],'Environment':''}))
+    if len(headers)<2:return []
+    # Every model-identified role must correspond to a discovered header OR a
+    # recognizable partial/corrupted version of its exact source date/title.
+    # This keeps abbreviated and undated roles from being discarded.
+    for old in existing or []:
+        ot=_normalize_source_match(clean_job_title(old.get('Title','')));oc=_normalize_source_match(clean_company_name(old.get('Company','')))
+        if not ot and not oc:continue
+        if not any((ot and ot in _normalize_source_match(h[2]['Title'])) or (oc and oc in _normalize_source_match(h[2]['Company'])) for h in headers):return []
+    # Any unclaimed dated metadata between roles is ambiguous: preserve original
+    # extraction and use the normal validator rather than assume completeness.
+    covered={j for a,b,_ in headers for j in range(a,b)}
+    for i in range(start,stop):
+        if i not in covered and not blocks[i].get('is_list') and _fannie_parse_any_date_range(blocks[i]['text']):return []
+    result=[]
+    for pos,(a,end,r) in enumerate(headers):
+        next_a=headers[pos+1][0] if pos+1<len(headers) else stop
+        for b in blocks[end:next_a]:
+            t=b['text']
+            if _v97_tail_heading(t):break
+            if not t or _looks_like_pagination_artifact(t):continue
+            if re.search(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}',t) and re.search(r'\b(?:contact|education|linkedin|skills)\b',t,re.I):return []
+            if re.match(r'^environment\s*:',t,re.I):r['Environment']=t.split(':',1)[1].strip();continue
+            r['Bullets'].append(_strip_list_marker_only(t))
+        result.append(r)
+    if len(result)<len(existing or []):return []
+    # Only take over if every role has substantive source-owned text. Unfamiliar
+    # compressed headers or jobs with no responsibilities use existing logic.
+    if not all(r['Bullets'] for r in result):return []
+    return result
+
+
+def _v97_prepare_roles(data,raw,client):
+    entry=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{})
+    if not entry.get('v97_native_verified'):return data,[]
+    roles=_v97_explicit_roles(raw,data.get('Experience',[]),client)
+    if not roles:return data,[]
+    updated=copy.deepcopy(data);updated['Experience']=copy.deepcopy(roles)
+    _v86_record(client,'exact_structured_role_recovery',[{'company':r['Company'],'title':r['Title'],'dates':r['Dates'],'responsibilities':len(r['Bullets'])} for r in roles])
+    return updated,roles
+
+
+def _v97_restore_exact_roles(data,roles,raw,client):
+    # Independent, complete visual-header inventory wins over a fallback that
+    # omits or splits source content. Every field remains exact source evidence.
+    if not roles:return data
+    d=copy.deepcopy(data);d['Experience']=copy.deepcopy(roles)
+    return d
+
+
+def _v97_history_partition(data,raw,client):
+    """Move proven non-employment sections outside all dated role intervals.
+    Keep academic/skills evidence accessible to validators without dating it.
+    """
+    blocks=_source_blocks_for_text(raw);roles=data.get('Experience',[])
+    if not blocks or not roles:return data,raw,[]
+    anchors=_resilient_role_anchors(roles,blocks);valid=[a for a in anchors if a is not None]
+    if not valid:return data,raw,[]
+    last=max(valid);first=min(valid)
+    boundary=next((i for i in range(last+1,len(blocks)) if _v97_tail_heading(blocks[i]['text'])),None)
+    if boundary is None:return data,raw,[]
+    tail=blocks[boundary:];groups=[];group=[]
+    for b in tail:
+        if _v97_tail_heading(b['text']) and group:groups.append(group);group=[]
+        group.append(b)
+    if group:groups.append(group)
+    # Preserve all exact text for education/certification checks. Move tail before
+    # the explicit work heading, otherwise before the first anchored role.
+    at=next((i for i,b in enumerate(blocks[:first+1]) if re.fullmatch(r'(?:professional |work )?experience|employment history',_v97_heading(b['text']))),first)
+    reordered=blocks[:at]+tail+blocks[at:boundary]
+    history='\n'.join(b['text'] for b in reordered)
+    entry=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{})
+    _v97_register(history,[dict(b,index=i) for i,b in enumerate(reordered)],entry.get('file_path',''),entry.get('source_format',''),v97_native_verified=entry.get('v97_native_verified',False),native_blocks=entry.get('native_blocks',[]))
+    tailkeys={_normalize_source_match(_strip_list_marker_only(b['text'])) for b in tail}
+    workkeys={_normalize_source_match(_strip_list_marker_only(b['text'])) for b in blocks[at:boundary]}
+    d=copy.deepcopy(data)
+    for role in d.get('Experience',[]):
+        bb=role.get('Bullets',[]);bb=bb.splitlines() if isinstance(bb,str) else bb
+        role['Bullets']=[b for b in bb if _normalize_source_match(_strip_list_marker_only(b)) not in tailkeys-workkeys]
+    # Preserve explicit standalone projects, patents, recognition and training in
+    # distinct sections. Education/certification table handled separately.
+    separate=[g for g in groups if not re.match(r'^(?:education|certifications)',_v97_heading(g[0]['text']))]
+    _v86_record(client,'nonemployment_sections',[[b['text'] for b in g] for g in groups])
+    return d,history,separate
+
+
+def _v97_append_sections(path,groups):
+    if not groups:return
+    d=docx.Document(path)
+    for g in groups:
+        for i,b in enumerate(g):
+            p=d.add_paragraph();r=p.add_run(_strip_list_marker_only(b['text']));r.bold=i==0;r.font.name='Times New Roman';r.font.size=Pt(12)
+            if b.get('is_list'):
+                try:p.style='List Bullet'
+                except KeyError:pass
+    d.save(path)
+
+
+def _v97_dates_valid(text):
+    if not str(text or '').strip():return True
+    now=_formatter_today_eastern();years=[int(x) for x in re.findall(r'\b(?:19|20)\d{2}\b',str(text))]
+    if any(y>now.year for y in years):return False
+    parsed=_fannie_parse_any_date_range(text)
+    if not parsed:
+        m=re.fullmatch(_FANNIE_RANGE_PATTERN,str(text).strip(),re.I)
+        if m:
+            start=_fannie_parse_date_endpoint(m['start']);end=_fannie_parse_date_endpoint(m['end'],is_end=True)
+            if start and end and start[:2]>end[:2]:return False
+    if parsed:
+        a,b=parsed
+        if a[0]>b[0] or (a[0]==b[0] and a[1] and b[1] and a[1]>b[1]):return False
+        for endpoint in (a,b):
+            if endpoint[0]==now.year and endpoint[1] and endpoint[1]>now.month and endpoint[2]=='month':return False
+    return True
+
+
+def _v97_academic_recover(data,raw,client):
+    """Exact adjacent credential records; do not infer a degree from training."""
+    d=copy.deepcopy(data);blocks=_source_blocks_for_text(raw);edu=list(d.get('Education',[]) or []);cert=str(d.get('Certifications','') or '');recovered=[]
+    for i,b in enumerate(blocks):
+        t=b['text'];m=re.match(r'^(?P<degree>(?:BFA|B\.F\.A\.|Bachelor(?:\'s)?|Master(?:\'s)?|MBA|MFA|BSc|MSc|PhD)\b.*?)\s+[-–—]\s+(?P<school>(?:[\w .&-]*\b)?(?:University|College|Institute)\b.*)$',t,re.I)
+        if m and not b.get('is_list'):
+            degree=m['degree'].strip();school=re.split(r',\s*(?=[A-Z][a-z]+\s*[-–—])',m['school'],maxsplit=1)[0].strip()
+            if not any(_normalize_source_match(clean_school(x.get('School',''))) in _normalize_source_match(school) or _normalize_source_match(school) in _normalize_source_match(clean_school(x.get('School',''))) for x in edu if x.get('School')):
+                edu.append({'School':school,'Degree':degree});recovered.append(school+' / '+degree)
+        if re.search(r'\bcertification program\b',t,re.I) and re.search(r'\b(?:university|college|institute)\b',t,re.I) and not b.get('is_list') and len(t)<180:
+            if _normalize_source_match(t) not in _normalize_source_match(cert):cert='; '.join(x for x in (cert,t) if x)
+    # A nondegree course/study-abroad program may remain as an education entry,
+    # but its completion is never an inferred degree award. NN/G is training.
+    kept=[]
+    for item in edu:
+        degree=str(item.get('Degree',''))
+        if re.search(r'\bcertification program\b',degree,re.I) and not _has_formal_academic_credential_signal(degree):
+            if _normalize_source_match(degree) not in _normalize_source_match(cert):cert='; '.join(x for x in (cert,degree) if x)
+        else:kept.append(item)
+    d['Education']=kept;d['Certifications']=cert
+    if recovered:_v86_record(client,'academic_source_recovery',recovered)
+    return d
+
+
+def _v97_clean_history(data,raw,client):
+    d=copy.deepcopy(data);audit=[];blocks=_source_blocks_for_text(raw)
+    for role in d.get('Experience',[]):
+        label=role.get('Company') or role.get('Title') or 'Employment entry'
+        dates=role.get('Dates','')
+        if not _v97_dates_valid(dates):
+            role['Dates']='';audit.append({'role':label,'removed_dates':dates});_v97_review_note(client,label,'Employment dates were impossible or reversed. Confirm the correct dates in the original resume.')
+        # Contact leakage is never a valid historical paragraph when a personal
+        # email and phone/sidebar labels occur together. Do not remove normal
+        # project links or a legitimate business email mention in a responsibility.
+        old=role.get('Bullets',[]);old=old.splitlines() if isinstance(old,str) else old
+        kept=[]
+        for b in old:
+            if re.search(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}',b) and (re.search(r'\b(?:contact|education|linkedin|skills)\b',b,re.I) or re.search(r'\d{3}[-.) ]+\d{3}[- ]+\d{4}',b)):
+                audit.append({'role':label,'suspect_sidebar':b[:240]});_v97_review_note(client,label,'A work-history item appeared to contain personal contact/sidebar content and was withheld. Check the original responsibilities before submitting.');continue
+            kept.append(b)
+        role['Bullets']=kept
+    if audit:_v86_record(client,'history_integrity_actions',audit)
+    return d
+
+
+def _v97_cert_qualifiers(data,raw,client):
+    cert=str(data.get('Certifications','') or '')
+    for line in raw.splitlines():
+        if not re.search(r'\(verify\)|\bverification required\b',line,re.I):continue
+        base=re.sub(r'\s*\(verify\)\s*','',_strip_list_marker_only(line),flags=re.I).strip()
+        if not base:continue
+        # Preserve source qualifier in the actual credential field when exact
+        # display match exists; otherwise explicitly flag it for confirmation.
+        if re.search(re.escape(base),cert,re.I) and not re.search(re.escape(base)+r'\s*\(verify\)',cert,re.I):cert=re.sub(re.escape(base),lambda m:m.group()+' (verify)',cert,count=1,flags=re.I)
+        _v97_review_note(client,base,'The original resume marks this certification for verification. Confirm credential status before submitting.')
+    if client=='ADUSA':
+        lines=raw.splitlines()
+        for i,line in enumerate(lines[:-1]):
+            year=lines[i+1].strip()
+            if re.search(r'\bcertification program\b',line,re.I) and re.fullmatch(r'(?:19|20)\d{2}',year) and line in cert and year not in cert[cert.index(line):cert.index(line)+len(line)+12]:
+                cert=cert.replace(line,line+' ('+year+')',1)
+    data['Certifications']=cert
+    return data
+
+
+def _v97_adusa_style_issues(data, keys):
+    """Catch imperative phrasing after an employer lead-in as well as bare commands."""
+    pattern = r"^(?:At [^,]+,\s*)?(?:apply|ship|build|develop|design|deliver|manage|support|implement|administer|create|lead|drive|resolve|perform|use|ensure|execute|maintain|conduct|collaborate|provide|oversee|improve|establish|leverage)\b"
+    return [f"{key} uses an imperative opener rather than demonstrated experience" for key in keys if re.search(pattern, str(data.get(key, "")).strip(), re.I)]
+
+
+def _v97_numeric_claims(value):
+    return [(m.group(),re.sub(r'[\s,]','',m.group().casefold()).rstrip('s')) for m in re.finditer(r'(?<![\w.])\d[\d,]*(?:\.\d+)?\s*(?:%|\+?\s*years?\b|\+?\s*(?:million|billion|projects|users|clients|records|tickets|employees|applications|transactions|patents)\b)',str(value or ''),re.I)]
+
+
+def _v97_guard_summary(mapping,raw,client,answers=''):
+    evidence=raw+'\n'+answers
+    words={'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8,'nine':9,'ten':10,'eleven':11,'twelve':12,'thirteen':13,'fourteen':14,'fifteen':15,'sixteen':16,'seventeen':17,'eighteen':18,'nineteen':19,'twenty':20,'thirty':30,'forty':40,'fifty':50}
+    evidence=re.sub(r'\b('+'|'.join(words)+r')(?=\s+(?:years?|patents|projects|million|billion|clients|users))',lambda m:str(words[m.group().casefold()]),evidence,flags=re.I)
+    keys={v for _,v in _v97_numeric_claims(evidence)}
+    for key in list(mapping):
+        if not re.fullmatch(r'SUMMARY\d+|PROFESSIONAL_SUMMARY|KEY_(?:STRENGTH|HIGHLIGHT)\d+',key):continue
+        value=str(mapping[key] or '')
+        unknown=[original for original,norm in _v97_numeric_claims(value) if norm not in keys]
+        # An unsupported number is not repaired from an unrelated source figure.
+        if unknown:
+            mapping[key]='';_v97_review_note(client,'Resume summary ('+key+')','A generated claim ('+', '.join(unknown)+') could not be verified against the original resume or confirmed answers. The affected summary text was withheld; complete it using supported information.')
+            _record_formatter_run_warning(client,'Unsupported numerical summary claim withheld.',key+': '+value)
+        elif _v97_numeric_claims(value):
+            # A number can exist elsewhere in the resume yet describe a different
+            # accomplishment. Require meaningful local vocabulary overlap; flag
+            # ambiguous paraphrases rather than silently asserting verification.
+            terms=lambda t:set(re.findall(r'[a-z]{4,}',str(t).casefold()))-{'experience','years','including','using','with','across','through','their','from','more','over','increased','reduced','improved','developed','supported','managed','work','worked'}
+            for literal,normalized in _v97_numeric_claims(value):
+                if '%' not in literal:continue
+                clauses=re.split(r'[;.]\s+|,\s+(?=(?:reduced|increased|elevated|improved|decreased|achieved)\b)',value,flags=re.I)
+                clause=next((x for x in clauses if literal in x),value)
+                nearby=[line for line in evidence.splitlines() if normalized in {v for _,v in _v97_numeric_claims(line)}]
+                if nearby and terms(clause) and not any(len(terms(clause)&terms(line))>=min(2,len(terms(clause))) for line in nearby):
+                    _v97_review_note(client,'Resume summary ('+key+')','Confirm that '+literal+' refers to the same achievement in the original resume; the numerical value exists but its context could not be independently established.')
+        if client=='ADUSA' and mapping.get(key) and (_v86_imperative_issues({key:value},[key]) or _v97_adusa_style_issues({key:value},[key])):
+            _v97_review_note(client,'Resume summary ('+key+')','Review this bullet and describe demonstrated experience rather than an instruction.')
+    if client=='ADUSA':
+        for key in list(mapping):
+            if not re.fullmatch(r'SUMMARY\d+|SKILL\d+',key):continue
+            value=str(mapping[key] or '')
+            for m in re.finditer(r'\bWCAG\s+\d+(?:\.\d+)?(?:\s+A{1,3}\b)?',value,re.I):
+                if _normalize_source_match(m.group()) not in _normalize_source_match(evidence):
+                    mapping[key]=''
+                    if key.startswith('SKILL'):mapping['YEARS'+key[5:]]=''
+                    _v97_review_note(client,key,'The exact accessibility standard '+m.group()+' was not established by the candidate source. Confirm the actual standard and update the submission.')
+                    _record_formatter_run_warning(client,'Unsupported accessibility standard withheld.',key+': '+value)
+                    break
+    return mapping
+
+
+def _v97_final_audit(path,raw,client,mapping):
+    """Inspect actual rendered DOCX text. Do not silently certify an unverified
+    copy; review is specific and nonblocking, while bad generated dates/metrics
+    have already been withheld before rendering.
+    """
+    try:
+        doc=docx.Document(path);text='\n'.join(_xml_text(p) for p in doc.element.body if p.tag.rsplit('}',1)[-1] in {'p','tbl'})
+        if client in ('ADUSA','BNSF'):
+            entry=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{});native=entry.get('native_blocks') or []
+            native_norm=re.sub(r'[^\w]','',_v97_text(' '.join(b['text'] for b in native)).casefold()) if native else ''
+            for k,v in mapping.items():
+                if re.fullmatch(r'Dates\d+',k) and v and not _v97_dates_valid(v):_v97_review_note(client,str(mapping.get('Company'+k[5:],k)),'The rendered employment dates require correction before submission.')
+                if re.fullmatch(r'Bullets\d+',k) and v:
+                    for line in str(v).splitlines():
+                        if _normalize_source_match(line) not in _normalize_source_match(text):_v97_review_note(client,str(mapping.get('Company'+k[7:],k)),'A source-aligned responsibility was not found in the rendered Word document. Compare the employment section with the original.')
+                        if native_norm and len(re.sub(r'[^\w]','',line))>=35 and re.sub(r'[^\w]','',_v97_text(line).casefold()) not in native_norm:
+                            _v97_review_note(client,str(mapping.get('Company'+k[7:],k)),'A formatted responsibility differs from the independent PDF text: '+line[:180]+'. Compare and correct it before submitting.')
+                            _record_formatter_run_warning(client,'Historical responsibility differs from native PDF.',line[:500])
+        if client=='Deloitte':
+            entry=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{});blocks=entry.get('native_blocks') or []
+            if blocks:
+                start=next((i for i,b in enumerate(blocks) if _v97_heading(b['text']) in {'technical summary','core expertise','technical skills','core competencies','skills','education','professional experience','work experience','experience','employment history'}),None)
+                if start is not None:
+                    norm=lambda s:re.sub(r'[^\w]','',_v97_text(s).casefold())
+                    final=norm(text);missing=[b['text'] for b in blocks[start:] if len(norm(b['text']))>=35 and norm(b['text']) not in final and not re.search(r'\bpage\s+\d+\s+of\s+\d+\b',b['text'],re.I)]
+                    if missing:
+                        _v86_record(client,'copied_body_unmatched_native_passages',missing[:50]);_v97_review_note(client,'Original resume body','Some original PDF passages could not be located verbatim in the final copied body. Check these sections before submitting: '+ ' | '.join(x[:120] for x in missing[:5]))
+                        _record_formatter_run_warning(client,'Final copied body differs from independent PDF text.', '\n'.join(missing[:20]))
+        _v86_record(client,'final_document_integrity_check','Completed; see outstanding review items for unresolved differences.')
+    except Exception as exc:
+        _v97_review_note(client,'Final document verification','The final integrity check could not complete. Compare the original resume and formatted document before submitting.');_record_formatter_run_warning(client,'Final document verification failed.',str(exc))
+
+
+
+
+def _v97_composite_title(company,title,blocks):
+    parts=[_normalize_source_match(p) for p in re.split(r'\s+/\s+',str(title)) if p.strip()]
+    if len(parts)!=2 or not company:return False
+    c=_normalize_source_match(company);combined=' '.join(parts)
+    for i,b in enumerate(blocks):
+        if b.get('is_list'):continue
+        x=_normalize_source_match(b['text'])
+        if combined in x and c in x and len(x)<260:
+            return True
+        if i+1<len(blocks) and x==parts[0] and _normalize_source_match(blocks[i+1]['text'])==parts[1] and not blocks[i+1].get('is_list'):
+            nearby=blocks[max(0,i-2):i]+blocks[i+2:i+4]
+            if any(c in _normalize_source_match(k['text']) and not k.get('is_list') for k in nearby):return True
+    return False
+
+
+def _v97_dedupe_review(items):
+    out=[];seen={}
+    for item in items:
+        norm=_normalize_source_match(item['label'])
+        if ('could not verify' in norm or 'strict qa fallback activated' in norm) and any(norm.split(':')[-1].strip() in _normalize_source_match(x['label']) for x in items if x is not item and 'not included' in _normalize_source_match(x['label'])):continue
+        if norm not in seen:
+            seen[norm]=len(out);out.append(dict(item))
+        elif item['action'] not in out[seen[norm]]['action']:
+            out[seen[norm]]['action']+=' '+item['action']
+    return out
+
+
+def _v97_location(value):
+    # City + full or abbreviated state, optional comma preceding ZIP.
+    t=str(value or '').strip()
+    return re.sub(r',?\s+\d{5}(?:-\d{4})?$', '', t).rstrip(', ') if re.search(r',\s*[A-Za-z .]+,?\s+\d{5}(?:-\d{4})?$',t) else value
+
+
 def adusa_app():
     TEMPLATE_FILENAME = "ADUSA_Template.docx"
     st.subheader('ADUSA Submission')
@@ -23239,7 +23888,7 @@ def adusa_app():
                     with open(resume_path, "wb") as f:
                         f.write(resume_file.getbuffer())
 
-                    raw_text = extract_text(resume_path)
+                    raw_text = _v97_ingest(resume_path, 'ADUSA')
                     client = create_ai_client(api_key=API_KEY)
 
                     prompt = f"""
@@ -23305,13 +23954,19 @@ def adusa_app():
                     # v64: recruiter-entered candidate name is authoritative.
                     if isinstance(data, dict):
                         data['FullName'] = ''
-                    data = enforce_source_fidelity(data, raw_text, 'ADUSA')
+                    data = _v97_academic_recover(data, raw_text, 'ADUSA')
+                    data, exact_source_roles = _v97_prepare_roles(data, raw_text, 'ADUSA')
+                    data, history_text, standalone_sections = _v97_history_partition(data, raw_text, 'ADUSA')
+                    data = enforce_source_fidelity(data, history_text, 'ADUSA')
+                    data = _v97_restore_exact_roles(data, exact_source_roles, history_text, 'ADUSA')
+                    data = _v97_clean_history(data, history_text, 'ADUSA')
+                    data = _v97_cert_qualifiers(data, raw_text, 'ADUSA')
 
                     name = re.sub(r"\s+", " ", Candidate_Name.strip())
                     data['FullName'] = name
                     
                     mapping = {
-                        "FullName": name, "Location": Current_Location_City_ST, "Remote": remote_val,
+                        "FullName": name, "Location": _v97_location(Current_Location_City_ST), "Remote": remote_val,
                         "Start": ad_start,
                         "Certifications": data.get("Certifications", ""),
                         "FormerADUSA": former_adusa_val, 
@@ -23326,6 +23981,8 @@ def adusa_app():
                     for i in range(1, 4):
                         mapping[f"School{i}"] = clean_school(edu[i-1].get('School', '')) if i <= len(edu) else ""
                         mapping[f"Degree{i}"] = edu[i-1].get('Degree', '') if i <= len(edu) else ""
+
+                    _v86_apply_education_mapping(mapping, edu, raw_text, 'ADUSA')
 
                     exp = data.get('Experience', [])
                     for i in range(1, max(7, len(exp)) + 1):
@@ -23436,6 +24093,9 @@ def adusa_app():
                             Resume:
                             {raw_text}
                             """
+                            v86_timeline = _v86_dated_timeline(exp, history_text)
+                            summary_prompt = _v86_skill_prompt(summary_prompt, v86_timeline, 4)
+                            summary_prompt += '\nPrioritize explicitly supported role-critical tools (including Figma when requested); keep WCAG versions and exact standards distinct. Never imply that WCAG 3.0 proves WCAG 2.2 AA. Prefer multiple relevant employers to redundant evidence. Keep all metrics within their original scope.'
                             time.sleep(2) 
                             summary_data = {}
                             
@@ -23476,23 +24136,28 @@ def adusa_app():
                                 client_label="ADUSA",
                             )
 
+                            summary_data = _v87_repair_missing_skill_proposals(summary_data, v86_timeline, raw_text, 'ADUSA', client, models_to_try)
+                            summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, 'ADUSA')
                             mapping["SUMMARY1"] = _modern_summary_clean_text(summary_data.get("SUMMARY1", ""))
                             mapping["SUMMARY2"] = _modern_summary_clean_text(summary_data.get("SUMMARY2", ""))
                             mapping["SUMMARY3"] = _modern_summary_clean_text(summary_data.get("SUMMARY3", ""))
                             mapping["SUMMARY4"] = _modern_summary_clean_text(summary_data.get("SUMMARY4", ""))
-                            mapping["SKILL1"] = _sanitize_ai_generated_text(summary_data.get("SKILL1", ""))
+                            mapping["SKILL1"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL1", "")))
                             mapping["YEARS1"] = _sanitize_ai_generated_text(summary_data.get("YEARS1", ""))
-                            mapping["SKILL2"] = _sanitize_ai_generated_text(summary_data.get("SKILL2", ""))
+                            mapping["SKILL2"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL2", "")))
                             mapping["YEARS2"] = _sanitize_ai_generated_text(summary_data.get("YEARS2", ""))
-                            mapping["SKILL3"] = _sanitize_ai_generated_text(summary_data.get("SKILL3", ""))
+                            mapping["SKILL3"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL3", "")))
                             mapping["YEARS3"] = _sanitize_ai_generated_text(summary_data.get("YEARS3", ""))
-                            mapping["SKILL4"] = _sanitize_ai_generated_text(summary_data.get("SKILL4", ""))
+                            mapping["SKILL4"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL4", "")))
                             mapping["YEARS4"] = _sanitize_ai_generated_text(summary_data.get("YEARS4", ""))
                         except Exception as e:
-                            st.warning(f"⚠️ Warning: Summary generation failed. Proceeding without it. ({e})")
+                            _record_formatter_run_warning('ADUSA','Summary/skills generation failed.',str(e))
 
                     out_file = f"Submission_ADUSA_{name.replace(' ', '_')}.docx"
+                    _v97_guard_summary(mapping, raw_text, 'ADUSA', '\n'.join(str(a) for a in [Answer_1,Answer_2,Answer_3,Answer_4,Answer_5]))
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
+                    _v97_append_sections(out_file, standalone_sections)
+                    _v97_final_audit(out_file, raw_text, 'ADUSA', mapping)
 
                     _v95_word_review('ADUSA', mapping, out_file)
                     notify_formatter_usage(
@@ -24309,7 +24974,7 @@ def bnsf_app():
                     with open(resume_path, "wb") as f:
                         f.write(resume_file.getbuffer())
 
-                    raw_text = extract_text(resume_path)
+                    raw_text = _v97_ingest(resume_path, 'BNSF')
                     client = create_ai_client(api_key=API_KEY)
 
                     prompt = f"""
@@ -24382,13 +25047,18 @@ def bnsf_app():
                     # v64: recruiter-entered candidate name is authoritative.
                     if isinstance(data, dict):
                         data['FullName'] = ''
-                    data = enforce_source_fidelity(data, raw_text, 'BNSF')
+                    data, exact_source_roles = _v97_prepare_roles(data, raw_text, 'BNSF')
+                    data, history_text, standalone_sections = _v97_history_partition(data, raw_text, 'BNSF')
+                    data = enforce_source_fidelity(data, history_text, 'BNSF')
+                    data = _v97_restore_exact_roles(data, exact_source_roles, history_text, 'BNSF')
+                    data = _v97_clean_history(data, history_text, 'BNSF')
+                    data = _v97_cert_qualifiers(data, raw_text, 'BNSF')
 
                     name = re.sub(r"\s+", " ", Candidate_Name.strip())
                     data['FullName'] = name
                     
                     mapping = {
-                        "FullName": name, "Location": Current_Location_City_ST, "Remote": remote_val,
+                        "FullName": name, "Location": _v97_location(Current_Location_City_ST), "Remote": remote_val,
                         "Start": bn_start,
                         "Certifications": data.get("Certifications", ""),
                         "FormerBNSF": former_bnsf_val, "Links": LinkedIn_GitHub_Portfolio_Link,
@@ -24518,8 +25188,9 @@ def bnsf_app():
                             Resume:
                             {raw_text}
                             """
-                            v86_timeline = _v86_dated_timeline(exp, raw_text)
+                            v86_timeline = _v86_dated_timeline(exp, history_text)
                             summary_prompt = _v86_skill_prompt(summary_prompt, v86_timeline, 4)
+                            summary_prompt += '\nPrioritize the most role-critical distinct competencies. Retain explicit broad experience claims only in their original scope; do not expand an ambiguous acronym in generated summaries.'
                             time.sleep(2) 
                             summary_data = {}
                             
@@ -24568,19 +25239,22 @@ def bnsf_app():
                             mapping["SUMMARY2"] = _bnsf_clean_summary_style(summary_data.get("SUMMARY2", ""))
                             mapping["SUMMARY3"] = _bnsf_clean_summary_style(summary_data.get("SUMMARY3", ""))
                             mapping["SUMMARY4"] = _bnsf_clean_summary_style(summary_data.get("SUMMARY4", ""))
-                            mapping["SKILL1"] = _sanitize_ai_generated_text(summary_data.get("SKILL1", ""))
+                            mapping["SKILL1"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL1", "")))
                             mapping["YEARS1"] = _sanitize_ai_generated_text(summary_data.get("YEARS1", ""))
-                            mapping["SKILL2"] = _sanitize_ai_generated_text(summary_data.get("SKILL2", ""))
+                            mapping["SKILL2"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL2", "")))
                             mapping["YEARS2"] = _sanitize_ai_generated_text(summary_data.get("YEARS2", ""))
-                            mapping["SKILL3"] = _sanitize_ai_generated_text(summary_data.get("SKILL3", ""))
+                            mapping["SKILL3"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL3", "")))
                             mapping["YEARS3"] = _sanitize_ai_generated_text(summary_data.get("YEARS3", ""))
-                            mapping["SKILL4"] = _sanitize_ai_generated_text(summary_data.get("SKILL4", ""))
+                            mapping["SKILL4"] = _v95_clean_skill_label(_sanitize_ai_generated_text(summary_data.get("SKILL4", "")))
                             mapping["YEARS4"] = _sanitize_ai_generated_text(summary_data.get("YEARS4", ""))
                         except Exception as e:
                             raise RuntimeError(f"BNSF tailoring failed; no incomplete submission was created. ({e})") from e
 
                     out_file = f"Submission_BNSF_{name.replace(' ', '_')}.docx"
+                    _v97_guard_summary(mapping, raw_text, 'BNSF', '\n'.join(str(a) for a in [Answer_1,Answer_2,Answer_3,Answer_4,Answer_5]))
                     process_word_doc(TEMPLATE_FILENAME, mapping, out_file)
+                    _v97_append_sections(out_file, standalone_sections)
+                    _v97_final_audit(out_file, raw_text, 'BNSF', mapping)
 
                     _v95_word_review('BNSF', mapping, out_file)
                     notify_formatter_usage(
@@ -27183,7 +27857,7 @@ def process_deloitte_doc(template_path, mapping, resume_path, output_path):
     # normalization, so ordinary sentences containing "skills" or "experience"
     # can never trigger the boundary.
     deloitte_body_headings = {
-        "technical skills",
+        "technical skills", "technical summary", "core expertise",
         "core technical skills", "core skills", "key skills", "software skills",
         "technical proficiency", "technical proficiencies", "technical capabilities",
         "technical expertise", "areas of expertise", "professional accomplishments", "awards & recognition", "awards and recognition", "selected results", "professional achievements",
@@ -27213,7 +27887,7 @@ def process_deloitte_doc(template_path, mapping, resume_path, output_path):
         heading = _strip_list_marker_only(heading)
         heading = re.sub(r"\s+", " ", heading).strip()
         heading = re.sub(r"\s*[:：]\s*$", "", heading).strip()
-        return heading.casefold()
+        return _v97_heading(heading)
 
     company1 = _normalize_source_match(mapping.get("Company1", ""))
     title1 = _normalize_source_match(mapping.get("Title1", ""))
@@ -27445,14 +28119,14 @@ def deloitte_app():
                     # Deloitte later reopens a Word-compatible source so it can copy
                     # the candidate's original resume XML into the client template.
                     # Use the same high-fidelity conversion policy as universal ingestion.
-                    resume_docx_path = resume_path
-                    resume_ext = os.path.splitext(resume_path)[1].lower()
-                    if resume_ext == ".pdf":
-                        resume_docx_path = _convert_pdf_to_docx_for_source(resume_path)
-                    elif resume_ext == ".doc":
-                        resume_docx_path = _convert_legacy_doc_to_docx(resume_path)
-
-                    raw_text = extract_text(resume_path)
+                    if is_deloitte_rfp:
+                        resume_docx_path = resume_path
+                        resume_ext = os.path.splitext(resume_path)[1].lower()
+                        if resume_ext == '.pdf':resume_docx_path = _convert_pdf_to_docx_for_source(resume_path)
+                        elif resume_ext == '.doc':resume_docx_path = _convert_legacy_doc_to_docx(resume_path)
+                        raw_text = extract_text(resume_path)
+                    else:
+                        raw_text, resume_docx_path = _v97_ingest(resume_path, 'Deloitte', keep_word=True)
                     client = create_ai_client(api_key=API_KEY)
 
                     prompt = f"""
@@ -27917,6 +28591,7 @@ def deloitte_app():
                                 raise RuntimeError(f"Deloitte standard submission tailoring failed; no incomplete submission was created. ({e})") from e
                     out_file = f"Submission_Deloitte_{final_name.replace(' ', '_')}.docx"
 
+                    if not is_deloitte_rfp:_v97_guard_summary(mapping, raw_text, 'Deloitte')
                     # Deloitte needs a Word-compatible source because both document
                     # builders preserve source resume content directly in Word XML.
                     if is_deloitte_rfp:
@@ -27934,6 +28609,7 @@ def deloitte_app():
                             out_file
                         )
 
+                    if not is_deloitte_rfp:_v97_final_audit(out_file, raw_text, 'Deloitte', mapping)
                     _v95_word_review('Deloitte', mapping, out_file)
                     notify_formatter_usage(
                         "Deloitte",
