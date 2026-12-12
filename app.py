@@ -1,3 +1,4 @@
+# v101: Capital One editable name confirmation and explicit shared-promotion ownership.
 # v100: forwarded Fieldglass chat provenance, private Freddie submission details and targeted production corrections.
 # v99: stability, source ownership, deterministic validation and review correction.
 # v98: source-aware role preservation, independent PDF integrity, affirmative evidence and persistent review delivery.
@@ -4374,7 +4375,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v100"
+_FORMATTER_BUILD_VERSION = "v101"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4877,6 +4878,9 @@ def notify_formatter_usage(
 
     snapshot = _diagnostic_form_snapshot(client)
     candidate = _formatter_candidate_from_snapshot(snapshot)
+    confirmed_name=state.get('v86_qa_details',{}).get('v101_name_confirmation',{}) if client=='Capital One' else {}
+    if confirmed_name.get('word_verified') and confirmed_name.get('confirmed'):
+        candidate=confirmed_name['confirmed']
     selected_job = _formatter_snapshot_value(snapshot, "Selected Requisition")
     timestamp = _formatter_now_eastern().isoformat(timespec="seconds")
     source_filename = str(
@@ -6888,6 +6892,13 @@ def _v86_dated_timeline(experience, raw_text):
         h=_v86_header_for_role(role,blocks)
         if h:
             ev=[h['Title']]+h['Bullets'];timeline.append({'role_id':str(i),'company':h['Company'],'dates':h['Dates'],'evidence':ev,'evidence_ids':[{'id':str(j+1),'text':x} for j,x in enumerate(ev)]})
+    # Explicit shared promotion block is a source-owned interval, not separate
+    # evidence attributed to individual promotions. Use the contiguous outer span.
+    for i,role in enumerate(roles,1):
+        if not role.get('_V101SharedPromotions'):continue
+        ev=[role['Title']]+list(role['Bullets'])
+        timeline=[r for r in timeline if r['role_id']!=str(i)]
+        timeline.append(dict(role_id=str(i),company=role['Company'],dates=role['Dates'],evidence=ev,evidence_ids=[dict(id=str(j+1),text=x) for j,x in enumerate(ev)]))
     return sorted(timeline,key=lambda r:int(r['role_id']))
 
 
@@ -22626,6 +22637,54 @@ def _v95_capital_render_doc(template,mapping,path,projects):
         doc.save(path)
 
 
+def _v101_capital_name_review(items):
+    # Only Capital One's existing final-review form accepts this correction.
+    return [dict(item, kind='candidate_name', key='FullName')
+            if item.get('label') == 'Candidate name' else dict(item) for item in items]
+
+
+def _v101_confirmed_name(value):
+    """Blank means unresolved. Accept Unicode names; reject obvious contact data."""
+    name = ' '.join(str(value or '').split())
+    if not name:
+        return ''
+    if (len(name) > 150 or not any(ch.isalpha() for ch in name)
+            or any(ch.isdigit() or ch in '@/\\<>:{}' or unicodedata.category(ch).startswith('C') for ch in name)
+            or not all(ch.isalpha() or unicodedata.category(ch).startswith('M') or ch in " .,'’‐‑-·" for ch in name)):
+        raise ValueError('Enter a full name, not a location, email address or other contact information.')
+    return name
+
+
+def _v101_capital_apply_name(mapping, item, value, corrections, remaining):
+    old = str(mapping.get('FullName', '') or '')
+    name = _v101_confirmed_name(value)
+    if not name:
+        # Match the persisted manual warning so final auditing does not duplicate it.
+        remaining.append(dict(kind='manual',label=item['label'],action=item['action']))
+        return
+    mapping['FullName'] = name
+    corrections.append(dict(field='FullName', label='Candidate name', original=old,
+                            confirmed=name, source='Recruiter confirmation',
+                            discrepancy=item.get('action', '')))
+
+
+def _v101_capital_verify_word_name(path, name):
+    # Inspect the actual candidate-name cell, not a matching word in history or a URL.
+    doc = docx.Document(path)
+    names = [row.cells[1].text for table in doc.tables for row in table.rows
+             if len(row.cells) == 2 and row.cells[0].text.strip().casefold() == 'name:']
+    return len(names) == 1 and ' '.join(names[0].split()) == name
+
+
+def _v101_capital_pdf_name(pdf, name):
+    import fitz
+    with fitz.open(pdf) as document:
+        text = document[0].get_text()
+    # The template's name cell follows Name: and precedes the location label.
+    m = re.search(r'(?im)^\s*Name:\s*(.*?)\s*^\s*Current Location:', text, re.S | re.M)
+    return bool(m and ' '.join(m[1].split()) == name)
+
+
 def _v95_capital_finalize(pending, mapping, corrections, remaining):
     """Create each run in a private temporary directory. No stale PDF reuse."""
     name=re.sub(r'[^\w.-]+','_',mapping.get('FullName','Candidate')).strip('._') or 'Candidate'
@@ -22634,6 +22693,13 @@ def _v95_capital_finalize(pending, mapping, corrections, remaining):
         word=os.path.join(tmp,base+'.docx');pdf=os.path.join(tmp,base+'.pdf')
         _v95_capital_render_doc(pending['template'],mapping,word,pending['projects'])
         _v98_capital_word_audit(pending,mapping,word,remaining)
+        name_confirmation=next((c for c in corrections if c.get('field')=='FullName'),None)
+        if name_confirmation:
+            if not _v101_capital_verify_word_name(word, name_confirmation['confirmed']):
+                raise RuntimeError('The confirmed candidate name could not be verified in the Word document. Please retry.')
+            # The initial source discrepancy remains in QA; only its outstanding
+            # review item is resolved after the rendered name is verified.
+            remaining[:]=[item for item in remaining if item.get('label')!='Candidate name']
         error=''
         try:
             profile='file://'+os.path.join(tmp,'lo_profile')
@@ -22645,6 +22711,15 @@ def _v95_capital_finalize(pending, mapping, corrections, remaining):
             error=str(exc)
         if not error:
             _v98_verify_capital_pdf(word,pdf,corrections,remaining)
+            if name_confirmation:
+                try: name_verified=_v101_capital_pdf_name(pdf,name_confirmation['confirmed'])
+                except Exception: name_verified=False
+                if not name_verified:
+                    remaining.append(dict(kind='manual',label='Candidate name in final PDF',action='Confirm the name in the PDF against the editable Word copy before submitting.'))
+        if name_confirmation:
+            _v86_record('Capital One','v101_name_confirmation',dict(name_confirmation,word_verified=True,pdf_verified=None if error else name_verified))
+        elif (_formatter_active_run('Capital One') or {}).get('v86_qa_details',{}).get('v101_name_confirmation'):
+            _v86_record('Capital One','v101_name_confirmation',{})
         remaining=_v98_consolidate(remaining)
         output=word if error else pdf
         with open(output,'rb') as f: payload=f.read()
@@ -22657,7 +22732,7 @@ def _v95_capital_finalize(pending, mapping, corrections, remaining):
         notify_formatter_usage('Capital One',output_path=output,raw_text=pending['raw_text'],uploaded_filename=pending['filename'])
         with open(word,'rb') as handle:
             editable=handle.read() if remaining and not error else b''
-        return dict(data=payload,filename=os.path.basename(output),pdf=not error,remaining=remaining,editable=editable,editable_name=os.path.basename(word))
+        return dict(data=payload,filename=os.path.basename(output),pdf=not error,remaining=remaining,editable=editable,editable_name=os.path.basename(word),confirmed_name=name_confirmation['confirmed'] if name_confirmation else '')
 
 
 def _v95_capital_result(resume_file):
@@ -22667,7 +22742,7 @@ def _v95_capital_result(resume_file):
     if pending['fingerprint']!=_v95_capital_fingerprint(resume_file):
         st.session_state.pop(key,None);_clear_formatter_run('Capital One');return
     if 'result' not in pending:
-        items=pending['items']; mapping=copy.deepcopy(pending['mapping']); corrections=[];remaining=[];invalid=[]
+        items=_v101_capital_name_review(pending['items']); mapping=copy.deepcopy(pending['mapping']); corrections=[];remaining=[];invalid=[];invalid_names=[]
         submit=not items
         if items:
             with st.container(border=True):
@@ -22678,6 +22753,12 @@ def _v95_capital_result(resume_file):
                         st.write(item['label']);st.caption(item['action'])
                         field=item.get('key');old=mapping.get(field,'') if field else ''
                         widget='v95_review_'+pending['run_id']+'_'+str(i)
+                        if item['kind']=='candidate_name':
+                            entered=st.text_input('Confirmed full name',key=widget+'_name',placeholder=old,max_chars=150)
+                            st.caption('Enter the correct full name, even if the originally entered spelling is correct. Leave blank if you are unable to confirm.')
+                            try:_v101_capital_apply_name(mapping,item,entered,corrections,remaining)
+                            except ValueError as exc:invalid_names.append(str(exc))
+                            continue
                         if item['kind']=='degree':
                             answer=st.radio('Degree completed?', ['Unable to confirm','Yes','No'],key=widget,horizontal=True)
                             new='' if answer=='Unable to confirm' else answer
@@ -22710,7 +22791,8 @@ def _v95_capital_result(resume_file):
                             corrections.append(dict(field=field,label=item['label'],original=old,confirmed=new,source='Recruiter confirmation' if new and not _v95_missing(new) else 'Left unresolved'))
                     clicked=st.form_submit_button('Generate Final PDF',type='primary')
                     if clicked and invalid:st.error('Enter a valid duration and last-used year, or leave the unconfirmed value blank: '+', '.join(invalid))
-                    submit=clicked and not invalid
+                    if clicked and invalid_names:st.error(' '.join(invalid_names))
+                    submit=clicked and not invalid and not invalid_names
         if submit:
             try:
                 with st.spinner('Creating final submission...'):
@@ -22726,6 +22808,7 @@ def _v95_capital_result(resume_file):
                 return
     result=pending.get('result')
     if result:
+        if result.get('confirmed_name'):st.caption('Confirmed candidate name: '+result['confirmed_name'])
         unlocked=_v98_review_gate(result['remaining'],pending,pdf=True)
         with st.container(border=True):
             _ui89_result_heading()
@@ -32032,6 +32115,75 @@ def _v100_capital_grouped_title(role, blocks):
     role['Bullets']=[x for x in role.get('Bullets',[]) if _v98_norm(x) not in {_v98_norm(head),_v98_norm(title)}]
 
 
+def _v101_capital_shared_promotions(roles, raw):
+    """Collapse only a uniquely located, explicit pipe-separated promotion heading
+    followed by a single shared list. Never distribute shared work across titles.
+    """
+    entry=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{})
+    blocks=entry.get('native_blocks') or entry.get('blocks') or []
+    result=copy.deepcopy(roles);i=0
+    while i<len(result):
+        company=clean_company_name(result[i].get('Company',''))
+        key=_v98_norm(company);j=i+1
+        if not key:i+=1;continue
+        while j<len(result) and _v98_norm(clean_company_name(result[j].get('Company','')))==key:j+=1
+        group=result[i:j];hits=[]
+        for k,block in enumerate(blocks):
+            if block.get('is_list'):continue
+            header=str(block.get('text','')).strip();end=k+1
+            # Match a known employer, optional explicit Remote/city, and exact title pairs.
+            loc=r'(?:\s*[-–—]\s*(?:Remote|[A-Za-z .-]+,\s*[A-Z]{2}))?'
+            prefix=re.escape(company)+loc
+            if re.fullmatch(prefix,header,re.I) and end<len(blocks):
+                title=str(blocks[end].get('text','')).strip();end+=1
+            else:
+                m=re.fullmatch(prefix+r'\s+(.+)',header,re.I)
+                if not m:continue
+                title=m[1]
+            parts=[x.strip() for x in title.split('|')]
+            if not 2<=len(parts)<=6:continue
+            pairs=[re.fullmatch(r'(.+?)\s*\(('+_FANNIE_RANGE_PATTERN+r')\)',x,re.I) for x in parts]
+            if not all(pairs):continue
+            parsed=[_fannie_parse_any_date_range(x[2]) for x in pairs]
+            if not all(parsed):continue
+            # The source is reverse chronological, with touching (not gapped) periods.
+            if any(parsed[n][0][:2]!=parsed[n+1][1][:2] for n in range(len(parsed)-1)):continue
+            if len(group)>1:
+                if len(group)!=len(pairs):continue
+                candidates=[(_v98_norm(r.get('Title','')),_fannie_parse_any_date_range(r.get('Dates',''))) for r in group]
+                if any(not any(d==dates and (not t or t==_v98_norm(pair[1])) for t,d in candidates) for pair,dates in zip(pairs,parsed)):continue
+            else:
+                # v100 sometimes recovers a single composite role. Require all explicit dates,
+                # or a full exact title paired with the matching contiguous outer interval.
+                dates=_v99_compare_text(group[0].get('Dates',''))
+                outer=pairs[-1]['start']+' – '+pairs[0]['end']
+                if not all(_v99_compare_text(x[2]) in dates for x in pairs) and not (_v98_norm(group[0].get('Title',''))==_v98_norm(title) and _v99_compare_text(outer)==dates):continue
+            owned=[];b=end
+            while b<len(blocks):
+                t=str(blocks[b].get('text','')).strip()
+                if blocks[b].get('is_list') or re.match(r'^(?:Tech|Technologies|Environment|Technical Environment)\s*:',t,re.I):
+                    owned.append(_strip_list_marker_only(t));b+=1;continue
+                break
+            if not owned or not any(blocks[z].get('is_list') for z in range(end,b)):continue
+            # Require an explicit next employment/section boundary, or true end of source.
+            if b<len(blocks):
+                boundary=str(blocks[b].get('text','')).strip()
+                next_company=clean_company_name(result[j].get('Company','')) if j<len(result) else ''
+                next_known=bool(next_company and re.match(re.escape(next_company)+r'(?:\s|$|[-–—])',boundary,re.I) and (re.search(_FANNIE_RANGE_PATTERN,boundary,re.I) or (b+1<len(blocks) and re.search(_FANNIE_RANGE_PATTERN,blocks[b+1].get('text',''),re.I))))
+                if not (next_known or _v99_section_kind(boundary)):continue
+            hits.append((header,title,pairs,owned))
+        if len(hits)!=1:i=j;continue
+        header,title,pairs,owned=hits[0]
+        merged=dict(group[0],Company=company,Title=title,Dates=pairs[-1]['start']+' – '+pairs[0]['end'],Bullets=owned,Environment='',_V98Exact=True,_V101SharedPromotions=True)
+        result[i:j]=[merged]
+        if i:
+            previous=result[i-1];items=previous.get('Bullets',[])
+            if isinstance(items,list) and items and re.fullmatch(re.escape(company)+r'(?:\s*[-–—]\s*(?:Remote|[A-Za-z .-]+,\s*[A-Z]{2}))?',items[-1],re.I):previous['Bullets']=items[:-1]
+        _v86_record('Capital One','v101_shared_promotions',dict(company=company,title=title,shared_source_items=len(owned)))
+        i+=1
+    return result
+
+
 def _v98_repair_roles(data,raw,client):
     if not isinstance(data,dict):return data
     d=copy.deepcopy(data);blocks=_source_blocks_for_text(raw);roles=d.get('Experience',[]) or []
@@ -32041,12 +32193,25 @@ def _v98_repair_roles(data,raw,client):
             d['Experience']=exact;_v86_record(client,'v98_source_owned_roles',[{k:r[k] for k in ('Company','Title','Dates')} for r in exact]);roles=exact
     d['Experience']=[_v98_role_qualifiers(_v98_history_clean(r),blocks) for r in roles if isinstance(r,dict)]
     if client=='Capital One':
+        d['Experience']=_v101_capital_shared_promotions(d['Experience'],raw)
         for r in d['Experience']:
             co=_v98_norm(r.get('Company',''));title=_v98_norm(r.get('Title',''))
             _v100_capital_grouped_title(r, blocks)
             if not r.get('Title'):
                 _v100_capital_grouped_title(r, _SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{}).get('native_blocks') or [])
             co=_v98_norm(r.get('Company',''));title=_v98_norm(r.get('Title',''))
+            if co and title and not re.search(r'\bcontract via\b',r.get('Title',''),re.I):
+                source_blocks=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{}).get('native_blocks') or blocks
+                expected=_fannie_parse_any_date_range(r.get('Dates',''))
+                qualifier_hits=[]
+                for i,b in enumerate(source_blocks):
+                    if b.get('is_list'):continue
+                    t=b['text'];m=re.search(r'\bContract via\s+([^|;()]{1,70})$',t,re.I)
+                    if not m:continue
+                    if title not in _v98_norm(t) or not expected or not any(_fannie_parse_any_date_range(x.group())==expected for x in re.finditer(_FANNIE_RANGE_PATTERN,t,re.I)):continue
+                    if co not in _v98_norm(t) and not (i and not source_blocks[i-1].get('is_list') and co in _v98_norm(source_blocks[i-1]['text'])):continue
+                    qualifier_hits.append(m.group().strip())
+                if len(qualifier_hits)==1:r['Title']+=' ('+qualifier_hits[0]+')';r['_V98Exact']=True
             for i,b in enumerate(blocks[:-1]):
                 if co and title and co in _v98_norm(b['text']) and (title in _v98_norm(b['text']) or title.split(' (')[0] in _v98_norm(b['text'])) and not b.get('is_list'):
                     loc=blocks[i+1]['text'];existing=r['Bullets']
