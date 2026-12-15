@@ -1,3 +1,4 @@
+# v102: source-owned credentials, coursework, standalone sections, matrix completeness and date precision.
 # v101: Capital One editable name confirmation and explicit shared-promotion ownership.
 # v100: forwarded Fieldglass chat provenance, private Freddie submission details and targeted production corrections.
 # v99: stability, source ownership, deterministic validation and review correction.
@@ -683,7 +684,7 @@ def standardize_dates(date_str):
     }
     date_str = _v99_expand_dates(date_str)
     date_str = re.sub(r"['’](\d{2})", lambda m: ("20" if int(m.group(1)) < 50 else "19") + m.group(1), date_str)
-    date_str = re.sub(r'(\d{1,2})/(\d{4})', lambda m: f"{month_map.get(m.group(1).zfill(2), m.group(1))} {m.group(2)}", date_str)
+    date_str = re.sub(r'(?<![\d/])(\d{1,2})/(\d{4})(?![\d/])', lambda m: f"{month_map.get(m.group(1).zfill(2), m.group(1))} {m.group(2)}", date_str)
     for full, short in month_map.items():
         if not full.isdigit():
             date_str = re.sub(full, short, date_str, flags=re.IGNORECASE)
@@ -2748,7 +2749,7 @@ def _education_section_ranges(blocks):
         )
         for j in range(idx + 1, len(blocks)):
             nxt = str(blocks[j].get('text', '') or '').strip()
-            if _is_skills_section_heading(nxt) or stop_re.search(nxt):
+            if _v99_section_kind(nxt) or _is_skills_section_heading(nxt) or stop_re.search(nxt):
                 end = j
                 break
         ranges.append((idx + 1, end))
@@ -3290,6 +3291,8 @@ def _generic_education_entry_source_supported(school, degree, blocks, raw_text="
     is required. This handles layouts such as ``College, AA`` on one line and the
     concentration on the immediately following line.
     """
+    if _v102_coursework_exact(school, degree, blocks):
+        return True
     school = clean_school(school)
     degree = re.sub(r"\s+", " ", str(degree or "")).strip()
     degree_core = re.sub(r"\s*\(?\b(?:19|20)\d{2}\b\)?\s*$", "", degree).strip(" ,-–—")
@@ -4375,7 +4378,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v101"
+_FORMATTER_BUILD_VERSION = "v102"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -5829,6 +5832,7 @@ def _fannie_merge_compound_date_ranges(value):
 def _fannie_standardize_display_dates(value):
     """Fannie display only: Current, source precision, standard range separator."""
     raw = re.sub(r"\s+", " ", str(value or "")).strip()
+    if re.search(r"\b\d{1,2}/\d{1,2}/\d{4}\b",raw):return standardize_dates(raw)
     segments = []
     for segment in raw.split(';'):
         segment = segment.strip()
@@ -17849,7 +17853,7 @@ def fred_standardize_dates(date_str):
         return f"{month_names[month]} {year}"
 
     text = re.sub(
-        r"\b((?:19|20)\d{2})[-/](0?[1-9]|1[0-2])\b",
+        r"(?<![\d/])((?:19|20)\d{2})[-/](0?[1-9]|1[0-2])(?![\d/])",
         replace_year_month,
         text,
     )
@@ -17861,7 +17865,7 @@ def fred_standardize_dates(date_str):
         return f"{month_names[month]} {year}"
 
     text = re.sub(
-        r"\b(0?[1-9]|1[0-2])/((?:19|20)\d{2})\b",
+        r"(?<![\d/])(0?[1-9]|1[0-2])/((?:19|20)\d{2})(?![\d/])",
         replace_month_year,
         text,
     )
@@ -27873,6 +27877,8 @@ def process_deloitte_doc(template_path, mapping, resume_path, output_path):
                             if not replaced:
                                 p.text = p.text.replace(placeholder, str(v))
 
+    _v102_expand_matrix(doc,mapping)
+
     # --- XML SCRUBBER FUNCTION ---
     def clean_xml_element(element):
         from lxml import etree
@@ -28644,6 +28650,8 @@ def deloitte_app():
                                 if Skills_Matrix.strip() and not any(str(summary_data.get(f"SKILL{i}", "") or "").strip() for i in range(1,9)):
                                     st.warning("No requested skills matrix entries were established. Review candidate evidence before submission.")
                                     notify_formatter_diagnostic("Deloitte", "WARNING", "No requested skills matrix entries were established; review before submitting.", raw_text=raw_text, technical_details="Requested matrix: " + Skills_Matrix)
+                                summary_data=_v102_complete_matrix(summary_data,Skills_Matrix)
+                                mapping["_V102RequestedMatrix"]=_v102_matrix_requested(Skills_Matrix)
                                 for i in range(1, 9):
                                     mapping[f"SKILL{i}"] = _sanitize_ai_generated_text(summary_data.get(f"SKILL{i}", ""))
                                     mapping[f"YEARS{i}"] = _sanitize_ai_generated_text(summary_data.get(f"YEARS{i}", ""))
@@ -31854,7 +31862,7 @@ def _v98_word_review(client,mapping,out_file,raw,upload,package=None,audit=True)
         filtered=[]
         for item in items:
             label=item.get('label','');m=re.search(r'(?:work-history item not included|employment dates need confirmation|employment dates not included|company name not included|job title not included|Certification not included|Education entry not included):\s*(.+)$',label,re.I)
-            if m and len(_v98_compact(m[1]))>=10 and _v98_compact(m[1]) in finaltext:continue
+            if m and not label.startswith(('Certification not included:','Education entry not included:')) and len(_v98_compact(m[1]))>=10 and _v98_compact(m[1]) in finaltext:continue
             if client=='Fannie Mae' and 'technology inventory needs confirmation' in label and not (_formatter_active_run(client) or {}).get('v86_qa_details',{}).get('v98_unmatched_original_history') and any('Tech Stack:' in str(v) for k,v in mapping.items() if k.startswith('Bullets')):continue
             filtered.append(item)
         items=_v99_final_review_filter(filtered,mapping,out_file,raw,client)
@@ -32269,6 +32277,15 @@ def _v98_repair_roles(data,raw,client):
 
 
 def enforce_source_fidelity(data,raw_text,client_name='Resume Formatter',intermediate_only=False):
+    if isinstance(data,dict) and client_name in ('Fannie Mae','Freddie Mac','Navy Federal'):
+        data=copy.deepcopy(data)
+        blocks=_source_blocks_for_text(raw_text)
+        if client_name in ('Fannie Mae','Freddie Mac'):
+            data['Certifications']=_v102_credentials(data.get('Certifications',''),blocks)
+        if client_name=='Fannie Mae':
+            data['Experience']=_v102_earlier_roles(data.get('Experience',[]) or [],blocks)
+        if client_name=='Navy Federal':
+            data['Education']=_v102_academic_records(data.get('Education',[]) or [],blocks)
     if client_name in ('Fannie Mae','BNSF','Peraton') and isinstance(data,dict):
         exact=_v98_consulting_roles(raw_text) if client_name=='Fannie Mae' else _v99_explicit_employment(raw_text,client_name)
         if exact:
@@ -32285,7 +32302,9 @@ def enforce_source_fidelity(data,raw_text,client_name='Resume Formatter',interme
             return _v98_repair_roles(result,raw_text,client_name)
     result=_V98_ORIGINAL_HISTORY(data,raw_text,client_name,intermediate_only=intermediate_only)
     if client_name in _V98_CLIENTS and client_name not in ('Deloitte','Navy Federal'):
-        return _v98_repair_roles(result,raw_text,client_name)
+        result=_v98_repair_roles(result,raw_text,client_name)
+    if isinstance(result,dict) and client_name=='Fannie Mae':
+        result['Experience']=_v102_earlier_roles(result.get('Experience',[]) or [],_source_blocks_for_text(raw_text))
     return result
 
 
@@ -32303,6 +32322,8 @@ def _v98_dedupe_credentials(value):
 
 
 def _v86_education_status(item,raw_text):
+    local=_v102_academic_status(item,_source_blocks_for_text(raw_text))
+    if local is not None:return local
     status,context=_V98_ORIGINAL_ACADEMIC(item,raw_text)
     if status:return status,context
     school=_v98_norm(clean_school(item.get('School','')));degree=_v98_norm(item.get('Degree',''))
@@ -32365,6 +32386,7 @@ def _v98_cleanup_mapping(mapping,raw,client):
             school,degree=mapping.get('School'+str(i),''),mapping.get('Degree'+str(i),'')
             if 'School'+str(i) in mapping and 'DegreeStatus'+str(i) not in mapping:
                 mapping['DegreeStatus'+str(i)]=_v86_education_status(dict(School=school,Degree=degree),raw)[0] if school and degree else ''
+    if client in ('Fannie Mae','Freddie Mac','Navy Federal'):_v102_prepare_mapping(mapping,raw,client)
     name=mapping.get('FullName','') or ' '.join(str(mapping.get(k,'')) for k in ('Firstname','Lastname')).strip();other=_v98_source_name(raw,name)
     if name and re.search(r'\b\d{5}(?:-\d{4})?\b|@|https?://',name):_v98_review(client,'Candidate name','The entered name resembles a location or contact field. Confirm the correct legal/preferred name before submission.')
     for k,v in mapping.items():
@@ -32401,6 +32423,7 @@ def _v98_final_source_audit(path,raw,client,mapping):
     """
     from collections import Counter
     if client!='Deloitte':_v98_education_rows(path,mapping)
+    if client in ('Fannie Mae','Freddie Mac','Navy Federal'):_v99_relocate_independent_sections(path,raw,client)
     if client=='Capital One':_v100_capital_writing_projects(path,raw)
     doc=docx.Document(path)
     paras=[p.text for p in doc.paragraphs];text='\n'.join(_xml_text(p) for p in doc.element.body if p.tag.rsplit('}',1)[-1] in ('p','tbl'))
@@ -32473,6 +32496,8 @@ def _v98_final_source_audit(path,raw,client,mapping):
                     edu_paras=paras[begin+1:end]
             if degree and not any(all(_v99_compare_text(z) in _v99_compare_text(rowtext) for z in (v,degree)) for rowtext in [' '.join(c.text for c in row.cells) for table in doc.tables for row in table.rows]+edu_paras):
                 _v98_review(client,'Education: '+str(v),'Check that this source-supported academic entry is retained: '+str(degree))
+    if client in ('Fannie Mae','Freddie Mac','Navy Federal'):_v102_audit_sections(doc,blocks,client)
+    if client=='Deloitte' and mapping.get('_V102RequestedMatrix'):_v102_audit_matrix(doc,mapping)
     missing=list(dict.fromkeys(missing));ownership=bool(exact and len(owners)==len(exact))
     _v86_record(client,'v98_unmatched_original_history',missing)
     _v86_record(client,'v98_final_source_audit',dict(original_blocks=len(blocks),audited_passages=covered,sections=sorted(sections),role_ownership_verified=ownership,unmatched_history=len(missing),status='material source discrepancies require review' if missing else 'verified exact-source role intervals' if ownership else 'partial text coverage; full role ownership not independently established' if covered else 'source structure not independently verified'))
@@ -32677,12 +32702,12 @@ _V99_STATE_NAMES = ('Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connect
 
 def _v99_section_kind(value):
     t=_canonical_section_heading_text(str(value or '')).casefold().strip(' :')
-    if re.fullmatch(r'(?:(?:professional|work|employment|career|relevant professional)\s+)?experience|employment history|career history|work history',t):return 'work'
-    if re.fullmatch(r'education(?:\s+(?:&|and)\s+(?:selected\s+)?certifications)?|academic background|academic qualifications',t):return 'academic'
-    if re.fullmatch(r'(?:selected |professional )?certifications?(?:\s+(?:&|and)\s+(?:professional development|training))?|training (?:&|and) certifications',t):return 'credentials'
+    if re.fullmatch(r'(?:(?:professional|work|employment|career|relevant professional)\s+)?experience|employment history|career history|career experience|work history',t):return 'work'
+    if re.fullmatch(r'education(?:\s+(?:&|and)\s+(?:selected\s+)?certifications)?|(?:selected\s+)?certifications\s+(?:&|and)\s+education|academic background|academic qualifications',t):return 'academic'
+    if re.fullmatch(r'(?:selected |professional )?certifications?(?:\s+(?:&|and)\s+(?:professional development|training))?|training (?:&|and) certifications|licen[cs]es? (?:&|and) certifications',t):return 'credentials'
     if re.fullmatch(r'(?:professional |executive |profile )?summary|profile|personal statement|about me|summary of qualifications|core capabilities|qualifications',t):return 'summary'
     if re.fullmatch(r'(?:technical|core|key|software|professional) (?:skills|summary|expertise|competencies|proficienc(?:y|ies)|capabilities)(?:\s+(?:&|and)\s+(?:technical governance|technical skills|tools|technologies|expertise|skills))?|core competencies(?:\s+(?:&|and)\s+technical governance)?|skills|competencies|proficiencies|areas of expertise',t) and t!='professional summary':return 'technical'
-    if re.fullmatch(r'additional technical experience|technical experience|independent(?: software engineering)? projects|personal projects|academic projects|standalone projects|patents(?: & innovation)?|professional recognition(?: & service)?|awards(?: and recognition| & recognition)?|independent learning|professional development(?: & training)?|languages?|security clearance[s]?|clearances?|publications|articles and case studies published|professional training',t):return 'independent'
+    if re.fullmatch(r'additional technical experience|technical experience|independent(?: software engineering)? projects|personal projects|academic projects|standalone projects|patents(?: & innovation)?|professional recognition(?: & service)?|awards(?: and recognition| & recognition)?|achievements|military(?: service)?|community leadership|independent learning|professional development(?: & training)?|languages?|security clearance[s]?|clearances?|publications|articles and case studies published|professional training',t):return 'independent'
     return ''
 
 
@@ -32830,7 +32855,7 @@ def _v99_academic_records(education,raw):
                 # Remove leading unrelated year/program fragment if a merged paragraph.
                 phrase=re.sub(r'^.*?\b(?:19|20)\d{2}\s+','',phrase)
                 if not any(_v99_academic_norm(school) in _v99_academic_norm(x['School']+' '+x['Degree']) for x in records):add(school,phrase)
-    return records
+    return _v102_academic_records(records,blocks)
 
 
 def _v99_peraton_credentials(certs,raw):
@@ -32851,7 +32876,8 @@ def _v99_complete_academic_mapping(mapping,raw,client):
     for i in range(1,max(max(indices),len(records))+1):
         e=records[i-1] if i<=len(records) else {};school=e.get('School','');degree=e.get('Degree','')
         mapping[f'School{i}']=school;mapping[f'Degree{i}']=degree
-        status=statuses.get((_v99_academic_norm(school),_v99_academic_norm(degree))) or _v86_education_status(e,raw)[0]
+        local=_v102_academic_status(e,_source_blocks_for_text(raw))
+        status=local[0] if local is not None else statuses.get((_v99_academic_norm(school),_v99_academic_norm(degree))) or _v86_education_status(e,raw)[0]
         mapping[f'DegreeStatus{i}']=status
         if client=='Navy Federal':mapping[f'Completed{i}']=status
 
@@ -32974,12 +33000,16 @@ def _v99_relocate_independent_sections(path,raw,client):
                 value=blocks[i+1]['text'].strip()
             if value:groups.append([dict(b,text='Security Clearance'),dict(b,text=value)])
             continue
-        if kind!='independent' or (client=='Navy Federal' and _v97_heading(t)!='additional technical experience'):continue
-        end=next((j for j in range(i+1,len(blocks)) if _v99_section_kind(blocks[j]['text'])),len(blocks))
+        if kind!='independent' or (client=='Navy Federal' and _v97_heading(t)!='additional technical experience' and not _v102_new_independent(t)):continue
+        if client in ('Fannie Mae','Freddie Mac') and not _v102_new_independent(t):continue
+        end=_v102_section_end(blocks,i) if _v102_new_independent(t) else next((j for j in range(i+1,len(blocks)) if _v99_section_kind(blocks[j]['text'])),len(blocks))
         if end>i+1:groups.append(blocks[i:end])
     if not groups:return
     d=docx.Document(path);changed=False
     for group in groups:
+        if _v102_new_independent(group[0]['text']):
+            changed=_v102_restore_independent(d,group,blocks) or changed
+            continue
         keys={_v99_compare_text(b['text']) for b in group[1:]};header=_v99_compare_text(group[0]['text'])
         existing_header=next((p for p in d.paragraphs if _v99_compare_text(p.text)==header),None)
         if existing_header is not None:
@@ -33006,6 +33036,10 @@ def _v99_final_review_filter(items,mapping,path,raw,client):
     out=[]
     for x in items:
         item=dict(x);label=str(item.get('label',''));action=str(item.get('action',''))
+        if re.fullmatch(r'(?:[-–—]\s*)?Unverifiable certification omitted\.?',label,re.I):continue
+        if label.startswith('Certification not included:'):
+            if _v102_cert_review_resolved(label.split(':',1)[1].strip(),d,_source_blocks_for_text(raw)):continue
+        if label.startswith('Education entry not included:') and _v102_coursework_review_resolved(label,d,_source_blocks_for_text(raw)):continue
         m=re.search(r'Role\s+(\d+):\s*unsupported (company|title) removed',label,re.I)
         if client=='Capital One':
             title_warning=re.search(r'Role\s+(\d+):\s*(?:unsupported title removed|job title not included)(?:\s*:\s*(.+))?$',label,re.I)
@@ -33021,7 +33055,7 @@ def _v99_final_review_filter(items,mapping,path,raw,client):
         # Only suppress warnings for the exact restored academic pair in its row.
         if label.startswith('Education entry not included:'):
             pair=label.split(':',1)[1].strip().split(' / ',1)
-            if len(pair)==2 and any(all(_v99_compare_text(z) in _v99_compare_text(' '.join(c.text for c in r.cells)) for z in pair) for table in d.tables for r in table.rows):continue
+            if len(pair)==2 and any(all(_v99_compare_text(z) in _v99_compare_text(' '.join(c.text for c in r.cells)) for z in pair) for table in d.tables if any(len(row.cells)>=3 and _v99_norm_edu_header(row.cells[0].text,row.cells[1].text,row.cells[2].text) for row in table.rows) for r in table.rows):continue
         if client=='Peraton' and label.startswith('Education entry not included:'):
             pair=label.split(':',1)[1].strip().split(' / ',1)
             if len(pair)==2 and any(all(_v99_compare_text(z) in _v99_compare_text(p.text) for z in pair) for p in d.paragraphs):continue
@@ -33051,6 +33085,320 @@ def _v99_fannie_assignment_style(path):
 # ====================================================================
 # --- MAIN ROUTING LOGIC (The Dropdown Page) ---
 # ====================================================================
+
+# --- v102: explicit source ownership and requested matrix completeness ---
+# Narrow deterministic adapters; no model calls or alterations to tailored prose.
+def _v102_new_independent(text):
+    return bool(re.fullmatch(r'achievements|military(?: service)?|community leadership',_canonical_section_heading_text(text).strip(' :'),re.I))
+
+
+def _v102_section_end(blocks,i):
+    return next((j for j in range(i+1,len(blocks)) if _v99_section_kind(blocks[j]['text']) or (not blocks[j].get('is_list') and len(str(blocks[j]['text']).split())<=8 and _looks_like_section_heading(blocks[j]['text']))),len(blocks))
+
+
+def _v102_groups(blocks):
+    """Only named major sections, bounded by the next recognized section."""
+    for i,b in enumerate(blocks):
+        if not _v102_new_independent(b['text']) or b.get('is_list'):continue
+        end=_v102_section_end(blocks,i)
+        if end>i+1:yield blocks[i:end]
+
+
+def _v102_credential_groups(blocks):
+    """Literal inline certification lists and explicit issuer rows in a credential/academic section.
+    Keep group-level qualifiers exactly once; never infer certification status."""
+    section=''
+    for b in blocks:
+        t=_strip_list_marker_only(b['text']).strip();kind=_v99_section_kind(t)
+        if kind:section=kind;continue
+        m=re.fullmatch(r'Certifications?\s*:\s*(.+)',t,re.I)
+        if m and section in ('academic','credentials') and re.search(r'\s*\([^()]*\bAll\b[^()]*\)\s*$',m[1],re.I):
+            parts=[x.strip() for x in re.split(r',\s*(?![^()]*\))',m[1]) if x.strip()]
+            if len(parts)>=2 and all(len(x)>3 for x in parts):
+                q=re.search(r'\s*(\([^()]*\bAll\b[^()]*\))\s*$',parts[-1],re.I)
+                if not q:continue
+                # Reject unusual nested/multi-comma qualifiers rather than reinterpret them.
+                if ',' in q[1]:continue
+                bases=parts[:-1]+[parts[-1][:q.start()].strip()]
+                yield (bases,parts,q[1])
+        elif section in ('academic','credentials') and re.fullmatch(r'[^|]{3,100}\b(?:certified|certification|certificate)\b[^|]{0,100}\s*\|\s*[^|]{2,100}',t,re.I):
+            left,right=t.split('|',1)
+            # A degree or other school field is not a credential issuer row.
+            if not _has_formal_academic_credential_signal(left):yield ([left.strip()],[t],'')
+
+
+def _v102_credentials(value,blocks):
+    groups=list(_v102_credential_groups(blocks))
+    if not groups:return value
+    is_list=isinstance(value,(list,tuple));items=list(value) if is_list else [x.strip() for x in re.split(r'\s*[,;]\s*',str(value or '')) if x.strip()]
+    for bases,parts,qualifier in groups:
+        # Remove only exact source names or their erroneous copies of the group qualifier.
+        keys={_v99_compare_text(x) for x in bases+parts+[b+' '+qualifier for b in bases if qualifier]}
+        items=[x for x in items if _v99_compare_text(x) not in keys]
+        items.extend(parts)
+    return items if is_list else '; '.join(items)
+
+
+def _v102_cert_text(doc):
+    out=[]
+    for table in doc.tables:
+        rows=list(table.rows)
+        for i,row in enumerate(rows):
+            if row.cells and _v99_section_kind(row.cells[0].text)=='credentials':
+                out.extend(c.text for r in rows[i+1:] for c in r.cells)
+                break
+    # paragraph-based credential sections (Peraton etc.)
+    paras=[p.text for p in doc.paragraphs]
+    for i,t in enumerate(paras):
+        if _v99_section_kind(t)=='credentials':
+            end=next((j for j in range(i+1,len(paras)) if _v99_section_kind(paras[j])),len(paras));out.extend(paras[i+1:end])
+    return '\n'.join(out)
+
+
+def _v102_cert_review_resolved(value,doc,blocks):
+    text=_v99_compare_text(_v102_cert_text(doc))
+    if _v99_compare_text(value) in text:return True
+    for bases,parts,q in _v102_credential_groups(blocks):
+        if q and any(_v99_compare_text(value)==_v99_compare_text(x+' '+q) for x in bases):
+            return all(_v99_compare_text(x) in text for x in parts) and _v99_compare_text(q) in text
+    return False
+
+
+def _v102_school_spans(blocks):
+    """Explicit institution header followed by its own academic records.
+    Restrict to named school/college/university followed by location/date or a separate record."""
+    pattern=r'^(.{2,120}?\b(?:University|College|Institute|School)(?:\s+of\s+[^–—|,]+?)?)\s*[-–—|]\s*(.+)$'
+    for a,b in _education_section_ranges(blocks):
+        headers=[]
+        for i in range(a,b):
+            t=blocks[i]['text'];m=re.match(pattern,t,re.I)
+            if m and not _has_formal_academic_credential_signal(m[1]) and re.search(r'\b(?:19|20)\d{2}\b',m[2]):headers.append((i,m[1].strip()))
+        for idx,(i,school) in enumerate(headers):
+            end=headers[idx+1][0] if idx+1<len(headers) else b
+            yield school,[str(x['text']).strip() for x in blocks[i+1:end] if x['text'].strip()]
+
+
+def _v102_coursework_exact(school,degree,blocks):
+    if not re.search(r'\bcoursework\b',str(degree),re.I):return False
+    return any(_v99_academic_norm(clean_school(school))==_v99_academic_norm(s) and any(_v99_compare_text(degree)==_v99_compare_text(t) for t in lines if re.search(r'\bcoursework\b',t,re.I)) for s,lines in _v102_school_spans(blocks))
+
+
+def _v102_academic_status(item,blocks):
+    degree=str(item.get('Degree','') or '');school=clean_school(item.get('School',''))
+    if not degree or not school:return None
+    for s,lines in _v102_school_spans(blocks):
+        if _v99_academic_norm(s)!=_v99_academic_norm(school):continue
+        for t in lines:
+            if _v99_academic_norm(degree) not in _v99_academic_norm(t):continue
+            if re.search(r'\bcoursework\b',t,re.I) and not re.search(r'\bdegree\s+(?:was\s+)?(?:conferred|awarded|earned)\b',t,re.I):return '',t
+            if re.search(r'\bconferred\b',t,re.I) and _has_formal_academic_credential_signal(degree):
+                if re.search(r'\b(?:not|never|expected|anticipated|pending|future|to be)\b',t,re.I):return '',t
+                years=[int(x) for x in re.findall(r'\b(?:19|20)\d{2}\b',t)]
+                if years and max(years)<_formatter_current_year():return 'Yes',t
+                # A same-year or undated conferral is left to explicit review.
+                return '',t
+    return None
+
+
+def _v102_academic_records(records,blocks):
+    out=[dict(x) for x in records if isinstance(x,dict)]
+    for school,lines in _v102_school_spans(blocks):
+        for t in lines:
+            # Recover explicit completed/transfer coursework and conferred degree text, not arbitrary school prose.
+            if not (re.search(r'\bcoursework\b',t,re.I) and re.search(r'\b(?:completed|transferred)\b',t,re.I) or _has_formal_academic_credential_signal(t) and re.search(r'\bconferred\b',t,re.I)):continue
+            matches=[i for i,e in enumerate(out) if _v99_academic_norm(clean_school(e.get('School','')))==_v99_academic_norm(school) and (_v99_academic_norm(e.get('Degree','')) in _v99_academic_norm(t) or (re.search(r'\bcoursework\b',str(e.get('Degree','')),re.I) and not _has_formal_academic_credential_signal(t) and _v99_academic_norm(t.split('.',1)[0]) in _v99_academic_norm(e.get('Degree',''))))]
+            if len(matches)==1:out[matches[0]]=dict(School=school,Degree=t)
+            elif not matches:out.append(dict(School=school,Degree=t))
+    return out
+
+
+def _v102_coursework_review_resolved(label,doc,blocks):
+    pair=label.split(':',1)[-1].strip().split(' / ',1)
+    if len(pair)!=2 or not re.search(r'\bcoursework\b',pair[1],re.I):return False
+    for school,lines in _v102_school_spans(blocks):
+        if _v99_academic_norm(school)!=_v99_academic_norm(pair[0]):continue
+        for t in lines:
+            # Suppress only when the exact recovered record is in its education table row.
+            if not re.search(r'\bcoursework\b',t,re.I) or _v99_academic_norm(t.split('.',1)[0]) not in _v99_academic_norm(pair[1]):continue
+            if any(len(r.cells)>=3 and _v99_academic_norm(school)==_v99_academic_norm(r.cells[0].text) and _v99_compare_text(t)==_v99_compare_text(r.cells[1].text) for table in doc.tables if any(len(r.cells)>=3 and _v99_norm_edu_header(r.cells[0].text,r.cells[1].text,r.cells[2].text) for r in table.rows) for r in table.rows):return True
+    return False
+
+
+def _v99_norm_edu_header(a,b,c):
+    return _v98_norm(a)=='school' and _v98_norm(b).startswith('degree') and _v98_norm(c).startswith('completed')
+
+
+def _v102_earlier_roles(roles,blocks):
+    """Restore explicit undated earlier-role narrative only when a dated owner is unique.
+    Never collapse a separate dated role or discard substantive bullets."""
+    roles=[copy.deepcopy(r) for r in roles if isinstance(r,dict)]
+    for i,b in enumerate(blocks):
+        t=b['text'];m=re.fullmatch(r'Earlier roles at (.{2,100}?) included (.{3,160})\.',t,re.I)
+        if not m:continue
+        company,titles=m[1],re.split(r',\s*|\s+and\s+',m[2],flags=re.I);keys={_v99_compare_text(x) for x in titles}
+        owners=[j for j,r in enumerate(roles) if _v99_compare_text(r.get('Company',''))==_v99_compare_text(company) and r.get('Dates') and _fannie_parse_any_date_range(r['Dates']) and _v99_compare_text(r.get('Title','')) not in keys]
+        if len(owners)!=1:continue
+        owner=owners[0];r=roles[owner]
+        if not any(_v99_compare_text(company) in _v99_compare_text(x['text']) and _fannie_parse_any_date_range(r['Dates'])==_fannie_parse_any_date_range(x['text'].split('|')[-1]) for x in blocks[max(0,i-10):i]):continue
+        extra=[j for j,x in enumerate(roles) if j!=owner and _v99_compare_text(x.get('Title','')) in keys and (not x.get('Company') or _v99_compare_text(x['Company'])==_v99_compare_text(company)) and not x.get('Dates') and not any(str(z).strip() for z in (x.get('Bullets') or [])) and not x.get('Environment') and not x.get('Context')]
+        # If any apparent earlier-title entry is actually dated or has responsibilities, do not merge.
+        if any(j!=owner and _v99_compare_text(x.get('Title','')) in keys and (not x.get('Company') or _v99_compare_text(x['Company'])==_v99_compare_text(company)) and j not in extra for j,x in enumerate(roles)):continue
+        bullets=r.get('Bullets') or [];bullets=bullets.splitlines() if isinstance(bullets,str) else list(bullets)
+        if _v99_compare_text(t) not in {_v99_compare_text(x) for x in bullets}:bullets.append(t)
+        r['Bullets']=bullets;roles=[x for j,x in enumerate(roles) if j not in extra]
+    return roles
+
+
+def _v102_prepare_mapping(mapping,raw,client):
+    blocks=_source_blocks_for_text(raw)
+    if client in ('Fannie Mae','Freddie Mac'):
+        mapping['Certifications']=_v102_credentials(mapping.get('Certifications',''),blocks)
+    for key in list(mapping):
+        if re.fullmatch(r'School\d+',key):
+            i=key[6:];local=_v102_academic_status(dict(School=mapping.get(key,''),Degree=mapping.get('Degree'+i,'')),blocks)
+            if local is not None:
+                mapping['DegreeStatus'+i]=local[0]
+                if client=='Navy Federal':mapping['Completed'+i]=local[0]
+    if client not in ('Freddie Mac','Navy Federal'):return
+    # Exact company + dated source header + adjacent title; recover only explicit qualifiers.
+    for key in list(mapping):
+        if not re.fullmatch(r'Company\d+',key):continue
+        i=key[7:];co=str(mapping.get(key,'') or '');title=str(mapping.get('Title'+i,'') or '');dates=str(mapping.get('Dates'+i,'') or '')
+        if not co or not title or not dates:continue
+        hits=[]
+        for j,b in enumerate(blocks[:-1]):
+            t=b['text'];next_title=blocks[j+1]['text']
+            if b.get('is_list') or blocks[j+1].get('is_list') or not _v99_compare_text(t).startswith(_v99_compare_text(co)):continue
+            if _v99_compare_text(next_title)!=_v99_compare_text(title) and not re.fullmatch(re.escape(title)+r'\s*\((?:contract|contractor)\)',next_title,re.I):
+                if _v99_compare_text(re.sub(r'\s*\(Contract\)\s*$','',next_title,flags=re.I))!=_v99_compare_text(title):continue
+            # Month range equality or literal full numeric date range equality (without interpreting day/month).
+            ranges=[m.group() for m in re.finditer(_FANNIE_RANGE_PATTERN,t,re.I)]
+            numeric=re.search(r'\b\d{1,2}/\d{1,2}/\d{4}\s*[-–—]\s*\d{1,2}/\d{1,2}/\d{4}\b',t)
+            expected=_fannie_parse_any_date_range(dates)
+            same=bool(expected and any(_fannie_parse_any_date_range(x)==expected for x in ranges))
+            if numeric and _v99_compare_text(numeric.group())==_v99_compare_text(dates):same=True
+            if not same:continue
+            qualifier=re.search(r'\((?:Contractor|Contract) via [^()]{2,100}\)',t,re.I)
+            titlequal=re.search(r'\(Contract\)\s*$',next_title,re.I)
+            if qualifier or titlequal:hits.append((qualifier.group() if qualifier else '',titlequal.group().strip() if titlequal else ''))
+        if len(hits)==1:
+            q,tq=hits[0]
+            if q and _v99_compare_text(q) not in _v99_compare_text(co):mapping[key]=co+' '+q
+            if tq and _v99_compare_text(tq) not in _v99_compare_text(title):mapping['Title'+i]=title+' '+tq
+
+
+def _v102_restore_independent(doc,group,blocks):
+    """Copy exact standalone source items, without duplicating source-owned history."""
+    from docx.oxml import OxmlElement
+    header=_v99_compare_text(group[0]['text']);expected=[_strip_list_marker_only(x['text']) for x in group[1:]]
+    if not expected:return False
+    from collections import Counter
+    source_counts=Counter(_v99_compare_text(_strip_list_marker_only(x['text'])) for x in blocks)
+    paras=list(doc.paragraphs);head=next((p for p in paras if _v99_compare_text(p.text)==header),None)
+    if head is not None:
+        idx=paras.index(head) if head in paras else next(i for i,p in enumerate(paras) if p._p is head._p)
+        # Existing section must contain its full source items in order; if partial, restore missing only.
+        following=[]
+        for p in paras[idx+1:]:
+            if _v99_section_kind(p.text) or '\t' in p.text:break
+            following.append(p)
+        if [_v99_compare_text(p.text) for p in following if p.text.strip()]==[_v99_compare_text(t) for t in expected]:
+            # If a unique source item was also copied into history, remove only that exact extra copy.
+            owned={p._p for p in following};changed=False
+            for p in paras:
+                key=_v99_compare_text(p.text)
+                if p._p not in owned and p._p is not head._p and key in {_v99_compare_text(t) for t in expected} and source_counts[key]==1:
+                    p._p.getparent().remove(p._p);changed=True
+            return changed
+        # Do not replace unknown content in an existing ambiguous section.
+        if any(_v99_compare_text(p.text) not in {_v99_compare_text(t) for t in expected} for p in following if p.text.strip()):return False
+        for p in following:
+            if p.text.strip():p._p.getparent().remove(p._p)
+    else:
+        head=doc.add_paragraph();r=head.add_run(group[0]['text']);r.bold=True;r.font.name='Times New Roman';r.font.size=Pt(12)
+    # Remove only exact misplaced items that occur uniquely in this source group.
+    for t in expected:
+        for p in list(doc.paragraphs):
+            if source_counts[_v99_compare_text(t)]==1 and p._p is not head._p and _v99_compare_text(p.text)==_v99_compare_text(t):p._p.getparent().remove(p._p)
+    tail=head
+    for t in expected:
+        el=OxmlElement('w:p');tail._p.addnext(el);tail=Paragraph(el,head._parent);r=tail.add_run(t);r.font.name='Times New Roman';r.font.size=Pt(12)
+    return True
+
+
+def _v102_audit_sections(doc,blocks,client):
+    from collections import Counter
+    paras=[p.text for p in doc.paragraphs];checked=[]
+    for group in _v102_groups(blocks):
+        name=group[0]['text'];indices=[i for i,t in enumerate(paras) if _v99_compare_text(t)==_v99_compare_text(name)]
+        actual=[]
+        if len(indices)==1:
+            for t in paras[indices[0]+1:]:
+                if _v99_section_kind(t) or '\t' in t:break
+                if t.strip():actual.append(_v99_compare_text(t))
+        expected=[_v99_compare_text(_strip_list_marker_only(b['text'])) for b in group[1:]]
+        # Count duplicates outside the section only for items unique in source.
+        original=Counter(_v99_compare_text(_strip_list_marker_only(b['text'])) for b in blocks)
+        all_rendered=Counter(_v99_compare_text(t) for t in paras)
+        ok=Counter(actual)==Counter(expected) and actual==expected and all(all_rendered[k]==1 for k in expected if original[k]==1)
+        checked.append(dict(section=name,items=len(expected),verified=ok))
+        if not ok:_v98_review(client,'Source section: '+name,'Compare this standalone section with the original resume and restore missing or misplaced items before submitting.')
+    text=_v99_compare_text(_v102_cert_text(doc))
+    for bases,parts,q in _v102_credential_groups(blocks):
+        for item in parts:
+            if _v99_compare_text(item) not in text:_v98_review(client,'Certification: '+item,'Restore the source-supported credential and its original qualifier/issuer in the certification section.')
+        checked.append(dict(section='Credentials',items=len(parts),verified=all(_v99_compare_text(t) in text for t in parts)))
+    if checked:_v86_record(client,'v102_section_verification',checked)
+
+
+def _v102_matrix_requested(text):
+    # Standard Deloitte template has eight matrix rows. Never silently accept more.
+    names=[re.sub(r'^skills\s+matrix\s*:\s*','',_strip_list_marker_only(line),flags=re.I).strip() for line in str(text or '').splitlines()]
+    return list(dict.fromkeys(x for x in names if x))
+
+
+def _v102_complete_matrix(data,text):
+    requested=_v102_matrix_requested(text)
+    if not requested:return data
+    out=dict(data);rows={}
+    for i in range(1,9):
+        name=str(data.get(f'SKILL{i}','') or '').strip();key=_normalize_source_match(name)
+        if key:rows.setdefault(key,[]).append((data.get(f'YEARS{i}',''),data.get(f'SKILL{i}COMPANIES','')))
+    for i in range(1,9):
+        name=requested[i-1] if i<=len(requested) else '';match=rows.get(_normalize_source_match(name),[])
+        values=match[0] if len(match)==1 else ('','')
+        out[f'SKILL{i}']=name;out[f'YEARS{i}']=values[0] or ('Not specified' if name else '');out[f'SKILL{i}COMPANIES']=values[1] or ('Not specified' if name else '')
+    return out
+
+
+def _v102_expand_matrix(doc,mapping):
+    expected=mapping.get('_V102RequestedMatrix',[])
+    if len(expected)<=8:return
+    from docx.table import _Row
+    for table in doc.tables:
+        if not table.rows or len(table.rows[0].cells)<3 or _normalize_source_match(table.rows[0].cells[0].text)!='required skills':continue
+        if len(table.rows)<2:return
+        for name in expected[8:]:
+            tr=deepcopy(table.rows[-1]._tr);table._tbl.append(tr);row=_Row(tr,table)
+            for cell,value in zip(row.cells,(name,'Not specified','Not specified')):navy_set_cell_text_preserve_format(cell,value)
+        break
+
+
+def _v102_audit_matrix(doc,mapping):
+    expected=mapping.get('_V102RequestedMatrix',[]);actual=[]
+    for table in doc.tables:
+        if table.rows and len(table.rows[0].cells)>=3 and _normalize_source_match(table.rows[0].cells[0].text)=='required skills':
+            actual.extend([c.text.strip() for c in row.cells[:3]] for row in table.rows[1:] if len(row.cells)>=3)
+            break
+    for name in expected:
+        rows=[r for r in actual if _normalize_source_match(r[0])==_normalize_source_match(name)]
+        if len(rows)!=1:_v98_review('Deloitte',name,'Requested Skills Matrix row missing or duplicated. Add the requested row and confirm only source-supported experience and companies.')
+        elif any(_v95_missing(v) for v in rows[0][1:]):
+            # The existing matrix-table review adds separate field-specific instructions.
+            # Preserve an independent audit record without duplicating those warnings.
+            continue
+    _v86_record('Deloitte','v102_matrix_verification',dict(requested=expected,rendered=[r[0] for r in actual],missing=[x for x in expected if sum(_normalize_source_match(r[0])==_normalize_source_match(x) for r in actual)!=1],unresolved=[r[0] for r in actual if any(_v95_missing(v) for v in r[1:])]))
+
 
 st.markdown("""
 <div class="rf-banner">
