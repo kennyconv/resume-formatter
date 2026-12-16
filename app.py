@@ -1,3 +1,4 @@
+# v104: optional Bullhorn ID display prefixes for native Fannie and Freddie requisition selectors.
 # v103: production-path source recovery, dated project evidence, and recruiter usability.
 # v102: source-owned credentials, coursework, standalone sections, matrix completeness and date precision.
 # v101: Capital One editable name confirmation and explicit shared-promotion ownership.
@@ -4380,7 +4381,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v103"
+_FORMATTER_BUILD_VERSION = "v104"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -8628,8 +8629,8 @@ FANNIE_FORMATTER_ACTIVITY_WORKSHEET = "Fannie Mae Activity"
 
 # Bullhorn company labels are not always identical to the formatter's client tab.
 # Keep aliases explicit so a new unrelated company can never drift into a client.
-# Fannie Mae is intentionally absent because v70 sources Fannie only from its
-# dedicated Fieldglass workbook above.
+# Fannie and Freddie are intentionally absent from the ordinary Bullhorn job
+# selector: v104 uses a separate exact ID lookup only to decorate native labels.
 _BULLHORN_FORMATTER_CLIENT_ALIASES = {
     "navy federal": {"navy federal credit union", "navy federal"},
     "deloitte": {"deloitte consulting, llp", "deloitte consulting", "deloitte"},
@@ -8670,7 +8671,7 @@ def _bullhorn_formatter_company_key(value):
     return value
 
 
-def _private_gsheet_read(url, worksheet, source_label):
+def _private_gsheet_read(url, worksheet, source_label, *, raise_on_error=False):
     """Read one private Google worksheet through Streamlit's service account."""
     try:
         conn = st.connection("gsheets", type=GSheetsConnection)
@@ -8684,6 +8685,8 @@ def _private_gsheet_read(url, worksheet, source_label):
         df.columns = [str(col).strip() for col in df.columns]
         return df.fillna("")
     except Exception as exc:
+        if raise_on_error:
+            raise
         st.error(
             f"❌ Unable to load the private {source_label} Google Sheet. "
             "Make sure this spreadsheet is shared with the Streamlit Google "
@@ -8693,19 +8696,82 @@ def _private_gsheet_read(url, worksheet, source_label):
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def load_bullhorn_formatter_jobs(url=BULLHORN_FORMATTER_SHEET_URL):
-    """
-    Load the private Bullhorn Jobs tab used by non-Fannie/non-Freddie dropdowns.
+def _v104_cached_bullhorn_jobs(url=BULLHORN_FORMATTER_SHEET_URL):
+    """One shared private-sheet cache for required jobs and optional label enrichment."""
+    try:
+        return _private_gsheet_read(
+            url=url, worksheet=BULLHORN_FORMATTER_WORKSHEET,
+            source_label="Bullhorn Jobs - Formatter Data", raise_on_error=True,
+        ), ""
+    except Exception as exc:
+        # Cache a failed optional read too, avoiding repeated calls during an outage.
+        return pd.DataFrame(), str(exc) or type(exc).__name__
 
-    v70 intentionally has NO public CSV fallback. The workbook can therefore be
-    returned to Restricted/private sharing as long as the Streamlit service-account
-    email has Viewer access.
-    """
-    return _private_gsheet_read(
-        url=url,
-        worksheet=BULLHORN_FORMATTER_WORKSHEET,
-        source_label="Bullhorn Jobs - Formatter Data",
-    )
+
+def load_bullhorn_formatter_jobs(url=BULLHORN_FORMATTER_SHEET_URL, *, optional=False):
+    """Keep normal error reporting; optional native-client enrichment fails open."""
+    df, error = _v104_cached_bullhorn_jobs(url)
+    if error and not optional:
+        st.error(
+            "❌ Unable to load the private Bullhorn Jobs - Formatter Data Google Sheet. "
+            "Make sure this spreadsheet is shared with the Streamlit Google "
+            f"service-account email configured under connections.gsheets. {error}"
+        )
+    return df
+
+
+def _v104_native_vms_key(client, value):
+    """Normalize only known native IDs, never use titles or managers as join keys."""
+    text = _bullhorn_formatter_clean_id(value).upper()
+    if client == "fannie mae":
+        match = re.fullmatch(r"(?:FNMAJP)?([0-9]+)", text)
+    elif client == "freddie mac":
+        match = re.fullmatch(r"([0-9]+)", text)
+    else:
+        return ""
+    if not match:
+        return ""
+    return match.group(1).lstrip("0") or ""
+
+
+def _v104_bullhorn_id_index(df, client):
+    """Exact client+VMS join, preserving distinct BH IDs if one VMS job has several."""
+    required = {"Company Name", "VMS ID", "Job ID"}
+    if df is None or df.empty or not required.issubset(df.columns):
+        return {}
+    client = _bullhorn_formatter_company_key(client)
+    if client not in {"fannie mae", "freddie mac"}:
+        return {}
+    matches = {}
+    for company, vms, bh in df[["Company Name", "VMS ID", "Job ID"]].itertuples(index=False, name=None):
+        if _bullhorn_formatter_company_key(company) != client:
+            continue
+        native = _v104_native_vms_key(client, vms)
+        bh = _bullhorn_formatter_clean_id(bh)
+        if not native or not re.fullmatch(r"[0-9]+", bh) or not bh.strip("0"):
+            continue
+        matches.setdefault(native, set()).add(bh)
+    return {native: " / ".join(sorted(ids, key=lambda x: (int(x), x)))
+            for native, ids in matches.items()}
+
+
+def _v104_native_requisition_labels(client, mapping, id_field):
+    """Decorate display labels only; native keys, metadata and callbacks stay intact."""
+    if not mapping:
+        return {}
+    client = _bullhorn_formatter_company_key(client)
+    try:
+        index = _v104_bullhorn_id_index(load_bullhorn_formatter_jobs(optional=True), client)
+        labels = {}
+        for label, row in mapping.items():
+            native = _v104_native_vms_key(client, row.get(id_field, ""))
+            bh = index.get(native, "")
+            if bh:
+                labels[label] = f"{bh} - {label}"
+        return labels
+    except Exception:
+        # Enrichment is optional; the native requisition list remains usable.
+        return {}
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -9295,6 +9361,7 @@ def fannie_mae_app():
             options=options,
             key="fm_req_selector",
             on_change=update_jd_text,
+            display_labels=_v104_native_requisition_labels("Fannie Mae", req_mapping, "req_id"),
         )
         _fannie_sync_forwarded_chat(selected_req, req_mapping)
         _ui89_requisition_status(selected_req, req_mapping)
@@ -19343,6 +19410,7 @@ def freddie_mac_app():
             options=options,
             key="fred_req_selector",
             on_change=update_fred_jd_text,
+            display_labels=_v104_native_requisition_labels("Freddie Mac", req_mapping, "job_id"),
         )
         _ui89_requisition_status(selected_req, req_mapping)
 
@@ -33435,11 +33503,15 @@ def _v102_audit_matrix(doc,mapping):
 
 
 # --- v103: production-normalized source adapters, no new model calls ---
-def _v103_requisition_selectbox(label, options, key, on_change):
+def _v103_requisition_selectbox(label, options, key, on_change, display_labels=None):
     # Keep the old sentinel for downstream QA and mapping code, but not in the UI.
     if st.session_state.get(key)=='None':st.session_state[key]=None
+    kwargs = {}
+    if display_labels is not None:
+        # Native option values are unchanged: BH IDs are searchable display text only.
+        kwargs['format_func'] = lambda value: display_labels.get(value, value)
     return st.selectbox(label,options=[x for x in options if x!='None'],index=None,
-                        placeholder='Search by job ID or title...',key=key,on_change=on_change) or 'None'
+                        placeholder='Search by job ID or title...',key=key,on_change=on_change, **kwargs) or 'None'
 
 
 def _v103_name_message(action):
