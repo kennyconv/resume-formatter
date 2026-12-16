@@ -1,4 +1,5 @@
-# v104: optional Bullhorn ID display prefixes for native Fannie and Freddie requisition selectors.
+# v105: submission readiness, independent source audits, assignment-scoped tenure, and role-specific summary prioritization.
+# v104 native Fannie/Freddie Bullhorn ID enrichment is retained unchanged.
 # v103: production-path source recovery, dated project evidence, and recruiter usability.
 # v102: source-owned credentials, coursework, standalone sections, matrix completeness and date precision.
 # v101: Capital One editable name confirmation and explicit shared-promotion ownership.
@@ -4381,7 +4382,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v104"
+_FORMATTER_BUILD_VERSION = "v105"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4532,7 +4533,10 @@ def _diagnostic_form_snapshot(client_name):
         else:
             continue
 
-        rows.append((_diagnostic_field_label(key, prefix), display))
+        label = _diagnostic_field_label(key, prefix)
+        if label == "Selected Requisition" and client_name not in ("Fannie Mae","Freddie Mac"):
+            display = _v105_dropdown_label(display)
+        rows.append((label, display))
 
     return rows
 
@@ -6949,7 +6953,7 @@ def _v86_skill_prompt(prompt, timeline, count, matrix=False):
            "Leave SKILLn_TENURE_QUOTE empty unless a complete verbatim source sentence directly quantifies tenure for that SAME skill. "
            "All evidence fields are QA-only, never displayed. Current date (Eastern): "+_formatter_current_date_iso())
     rules+=("\nDeloitte: preserve the exact requested skill label; YEARS is X+ years only (or <1 year), and companies are the cited source employers." if matrix else "\nYEARS format is X+ years, current or X+ years, YYYY (or <1 year, YYYY/current).")
-    return prompt+'\n'+rules
+    return prompt+'\n'+rules+'\n'+_V105_SUMMARY_PRIORITY_RULES
 
 
 def _v87_skill_reference_audit(payload, idx, timeline):
@@ -6992,7 +6996,7 @@ def _v87_skill_reference_audit(payload, idx, timeline):
             if len(hits)==1:eid,selected=hits[0]
         if not selected:
             rejected.append({'reference':ref,'company':role.get('company',''),'dates':role.get('dates',''),'reason':'No exact excerpt in the cited evidence item.'});continue
-        if role.get('_v103_project') and not _v103_project_skill_supported(payload.get(f'SKILL{idx}',''),role,selected):
+        if not _v105_combined_skill_supported(payload.get(f'SKILL{idx}',''),role,selected) or (role.get('_v103_project') and not _v103_project_skill_supported(payload.get(f'SKILL{idx}',''),role,selected)):
             rejected.append({'reference':ref,'company':role.get('company',''),'dates':role.get('dates',''),'reason':'Cited project does not establish the requested technology.'});continue
         accepted.append({'role_id':rid,'evidence_id':eid,'company':role.get('company',''),'dates':role['dates'],'source_evidence':selected})
     return accepted,rejected
@@ -22795,6 +22799,10 @@ def _v95_capital_finalize(pending, mapping, corrections, remaining):
             error=str(exc)
         if not error:
             _v98_verify_capital_pdf(word,pdf,corrections,remaining)
+            try:_v105_capital_pdf_ownership(pdf,pending['raw_text'],remaining)
+            except Exception as exc:
+                remaining.append(dict(kind='manual',label='Final PDF role ownership',action='Independent role-level PDF audit could not complete; compare the PDF to the original before submitting.'))
+                _record_formatter_run_warning('Capital One','Independent PDF role ownership unavailable.',str(exc))
             if name_confirmation:
                 try: name_verified=_v101_capital_pdf_name(pdf,name_confirmation['confirmed'])
                 except Exception: name_verified=False
@@ -22810,13 +22818,14 @@ def _v95_capital_finalize(pending, mapping, corrections, remaining):
         _v86_record('Capital One','initial_submission_review',pending.get('items',[]))
         _v86_record('Capital One','recruiter_confirmed_corrections',corrections)
         _v86_record('Capital One','remaining_submission_review',remaining)
+        _v86_record('Capital One','v105_submission_mode',dict(formatting_only=bool(pending.get('formatting_only')),message=_V105_FORMAT_ONLY if pending.get('formatting_only') else 'Job-tailored'))
         if error:
             _record_formatter_run_warning('Capital One','PDF conversion failed; Word document supplied.',error)
         # Attachment bytes captured synchronously before the temporary directory is removed.
         notify_formatter_usage('Capital One',output_path=output,raw_text=pending['raw_text'],uploaded_filename=pending['filename'])
         with open(word,'rb') as handle:
-            editable=handle.read() if remaining and not error else b''
-        return dict(data=payload,filename=os.path.basename(output),pdf=not error,remaining=remaining,editable=editable,editable_name=os.path.basename(word),confirmed_name=name_confirmation['confirmed'] if name_confirmation else '')
+            editable=handle.read() if (remaining or pending.get('formatting_only')) and not error else b''
+        return dict(data=payload,filename=os.path.basename(output),pdf=not error,remaining=remaining,editable=editable,editable_name=os.path.basename(word),confirmed_name=name_confirmation['confirmed'] if name_confirmation else '',formatting_only=bool(pending.get('formatting_only')),source_overview=pending.get('source_overview',{}))
 
 
 def _v95_capital_result(resume_file):
@@ -22826,6 +22835,7 @@ def _v95_capital_result(resume_file):
     if pending['fingerprint']!=_v95_capital_fingerprint(resume_file):
         st.session_state.pop(key,None);_clear_formatter_run('Capital One');return
     if 'result' not in pending:
+        if pending.get('formatting_only'):st.info(_V105_FORMAT_ONLY)
         items=_v101_capital_name_review(pending['items']); mapping=copy.deepcopy(pending['mapping']); corrections=[];remaining=[];invalid=[];invalid_names=[]
         submit=not items
         if items:
@@ -22892,15 +22902,22 @@ def _v95_capital_result(resume_file):
                 return
     result=pending.get('result')
     if result:
+        if result.get('formatting_only'):
+            st.info(_V105_FORMAT_ONLY)
+            if result.get('source_overview'):
+                with st.expander('Original summary and technical skills (for reference)',expanded=False):
+                    for section,value in result['source_overview'].items():
+                        st.text_area('Original '+('summary' if section=='summary' else 'technical skills'),value=value,height=160,disabled=True,key='_v105_source_'+section+'_'+pending['run_id'])
         if result.get('confirmed_name'):st.caption('Confirmed candidate name: '+result['confirmed_name'])
         unlocked=_v98_review_gate(result['remaining'],pending,pdf=True)
         with st.container(border=True):
             _ui89_result_heading()
             st.download_button('⬇️ Download Generated PDF' if result['pdf'] else '⬇️ Download Generated Word Doc (PDF Failed)',data=result['data'],file_name=result['filename'],mime='application/pdf' if result['pdf'] else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',type='primary',use_container_width=False,on_click='ignore',disabled=not unlocked,key='_v98_capital_download_'+pending['run_id'])
         if result.get('editable'):
-            st.caption('If an unresolved item requires editing, use the Word copy, then convert the corrected document to PDF before submission.')
+            st.caption('Use the editable Word copy if you need to complete or correct the submission, then convert it to PDF before submitting.')
             st.download_button('Download editable Word copy',data=result['editable'],file_name=result['editable_name'],mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',key='v95_editable_'+pending['run_id'],on_click='ignore',disabled=not unlocked)
-        if result['pdf'] and not result['remaining']:st.success('PDF document is ready for download.')
+        if result['pdf'] and not result['remaining'] and not result.get('formatting_only'):st.success('PDF document is ready for download.')
+        elif result['pdf'] and not result['remaining']:st.success('Formatting-only PDF is ready for download.')
         elif result['pdf']:st.info('PDF generated with review items. Resolve them before submission.')
         else:st.warning('PDF conversion failed. A Word document is available instead.')
 
@@ -22938,8 +22955,9 @@ def capital_one_app():
             co_mgr = ""
             co_dates = ""
             if Former_CO == "Y":
-                co_mgr = st.text_input("Manager Name", key="co_mgr")
+                co_mgr = st.text_input("Manager Name", key="co_mgr", help="Enter the verified manager name required by the Capital One submission template.")
                 co_dates = st.text_input("Dates Worked", key="co_dates")
+                if not co_mgr.strip():st.caption("Confirm the manager name before client submission.")
             
             LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="co_link")
 
@@ -22950,7 +22968,7 @@ def capital_one_app():
             remote_val = Remote_or_Onsite
         
         if Former_CO == "Y":
-            former_co_val = f"Y - {co_mgr.strip()}, {co_dates.strip()}"
+            former_co_val = _v105_former_client_value(co_mgr,co_dates)
         else:
             former_co_val = "N"
 
@@ -23287,7 +23305,10 @@ def capital_one_app():
                             raise RuntimeError(f"Capital One tailoring failed; no incomplete submission was created. ({e})") from e
 
                     _v98_cleanup_mapping(mapping,raw_text,'Capital One')
+                    formatting_only=not bool(Job_Description_Notes_etc.strip())
+                    _v86_record('Capital One','v105_submission_mode',dict(formatting_only=formatting_only,message=_V105_FORMAT_ONLY if formatting_only else 'Job-tailored'))
                     items = _v98_review_items(mapping, 'Capital One')
+                    items = _v98_consolidate(items+_v105_capital_context_items(co_mgr,co_dates,co_start,Former_CO))
                     _v98_attach_capital_ceilings(items)
                     st.session_state['_v95_capital_pending'] = {
                         'fingerprint': _v95_capital_fingerprint(resume_file),
@@ -23295,6 +23316,8 @@ def capital_one_app():
                         'mapping': copy.deepcopy(mapping), 'items': items,
                         'template': TEMPLATE_FILENAME, 'projects': standalone_projects,
                         'raw_text': raw_text, 'filename': resume_file.name, 'source_blocks': copy.deepcopy(_source_blocks_for_text(raw_text)),
+                        'native_blocks': copy.deepcopy(_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw_text),{}).get('native_blocks',[])),
+                        'formatting_only': formatting_only, 'source_overview': _v105_source_overview(raw_text) if formatting_only else {},
                     }
 
                 except Exception as e:
@@ -23865,6 +23888,11 @@ def _v97_guard_summary(mapping,raw,client,answers=''):
                 nearby=[line for line in evidence.splitlines() if normalized in {v for _,v in _v97_numeric_claims(line)}]
                 if nearby and terms(clause) and not any(len(terms(clause)&terms(line))>=min(2,len(terms(clause))) for line in nearby):
                     _v97_review_note(client,'Resume summary ('+key+')','Confirm that '+literal+' refers to the same achievement in the original resume; the numerical value exists but its context could not be independently established.')
+        metric=_v105_metric_modality_issue(value,evidence) if mapping.get(key) else ''
+        if metric:
+            mapping[key]=''
+            _v97_review_note(client,'Resume summary ('+key+')','The '+metric+' metric is documented only as capacity, target or test scale, not an achieved result. The affected bullet was withheld; retain the original qualifier.')
+            _record_formatter_run_warning(client,'Numerical metric modality upgrade withheld.',key+': '+value)
         if client=='ADUSA' and mapping.get(key) and (_v86_imperative_issues({key:value},[key]) or _v97_adusa_style_issues({key:value},[key])):
             _v97_review_note(client,'Resume summary ('+key+')','Review this bullet and describe demonstrated experience rather than an instruction.')
     if client=='ADUSA':
@@ -26087,6 +26115,7 @@ Prior draft: {json.dumps(draft,ensure_ascii=False)}
 Role description (requirements only): {job_description}
 Manager notes (requirements only): {notes}
 Original candidate resume: {raw_text}
+{_V105_SUMMARY_PRIORITY_RULES}
 Return ONLY valid JSON:
 {json.dumps(keys,ensure_ascii=False)}
 """
@@ -28085,6 +28114,7 @@ def process_deloitte_doc(template_path, mapping, resume_path, output_path):
             "resume body. No document was created because silently omitting work history is unsafe."
         )
 
+    mapping['_V105CopiedBodyStart'] = start_index
     _v86_record('Deloitte','copied_body_boundary', {'start_element':start_index, 'start_text':_xml_text(body_elements[start_index])[:250], 'copied_elements':len(body_elements)-start_index})
     for element in body_elements[start_index:]:
         clean_el = clean_xml_element(deepcopy(element))
@@ -28163,10 +28193,10 @@ def deloitte_app():
         _ui92_section_heading(1, 'Candidate information')
         col1, col2 = st.columns(2)
         with col1:
-            Legal_Name = st.text_input("Candidate Legal Name", key="del_legal")
+            Legal_Name = st.text_input("Candidate Full Legal Name", key="del_legal", placeholder="First and last name (include legal middle names if applicable)", help="Enter the full legal name for the submission; do not split the first and last name between the two fields.")
             Current_Location_City_ST = st.text_input("Current Location (City, ST)", key="del_loc")
         with col2:
-            Preferred_Name = st.text_input("Preferred Name", key="del_pref")
+            Preferred_Name = st.text_input("Preferred Full Name", key="del_pref", placeholder="Full preferred name (can match legal name)", help="Enter the name the candidate uses professionally, including surname. If identical, enter the same full name as the legal name.")
             Time_Off = st.text_input("Upcoming Scheduled Time off", key="del_toff")
 
     with st.container(border=True):
@@ -28716,6 +28746,7 @@ def deloitte_app():
                                         else:
                                             raise api_e
 
+                                summary_data = _v105_deloitte_summary_tenure(summary_data, v86_timeline)
                                 summary_data = _v87_repair_missing_skill_proposals(summary_data, v86_timeline, raw_text, "Deloitte", client, models_to_try, count=8, matrix=True)
                                 summary_data = _v86_verify_skill_dates(summary_data, v86_timeline, raw_text, "Deloitte", count=8, matrix=True)
                                 mapping["SUMMARY1"] = deloitte_clean_summary_style(summary_data.get("SUMMARY1", ""))
@@ -28763,6 +28794,7 @@ def deloitte_app():
                     if not is_deloitte_rfp:
                         _v99_deloitte_section_order(out_file,raw_text)
                         _v97_final_audit(out_file, raw_text, 'Deloitte', mapping)
+                        _v105_audit_deloitte_body(resume_docx_path,out_file,mapping)
                     _v98_word_review('Deloitte', mapping, out_file, raw_text, resume_file, audit=not is_deloitte_rfp)
                     notify_formatter_usage(
                         "Deloitte",
@@ -32472,7 +32504,10 @@ def _v98_cleanup_mapping(mapping,raw,client):
             if 'School'+str(i) in mapping and 'DegreeStatus'+str(i) not in mapping:
                 mapping['DegreeStatus'+str(i)]=_v86_education_status(dict(School=school,Degree=degree),raw)[0] if school and degree else ''
     if client in ('Fannie Mae','Freddie Mac','Navy Federal'):_v102_prepare_mapping(mapping,raw,client)
-    if client!='Deloitte':_v103_preserve_academic_year(mapping,raw,client)
+    if client!='Deloitte':
+        _v103_preserve_academic_year(mapping,raw,client)
+        _v105_academic_parenthetical_year(mapping,raw,client)
+    _v105_recover_link(mapping,raw,client)
     if client=='Navy Federal':_v103_navy_mapping(mapping,raw)
     if client=='Capital One':_v103_capital_mapping(mapping,raw)
     name=mapping.get('FullName','') or ' '.join(str(mapping.get(k,'')) for k in ('Firstname','Lastname')).strip();other=_v98_source_name(raw,name)
@@ -32517,10 +32552,15 @@ def _v98_final_source_audit(path,raw,client,mapping):
     paras=[p.text for p in doc.paragraphs];text='\n'.join(_xml_text(p) for p in doc.element.body if p.tag.rsplit('}',1)[-1] in ('p','tbl'))
     final=_v99_compare_text(text);blocks=_source_blocks_for_text(raw);missing=[];work=False;sections=set();covered=0
     exact=_v98_consulting_roles(raw) if client=='Fannie Mae' else (_v99_explicit_employment(raw,client) if client in ('BNSF','Peraton') else [])
-    owners=[];cursor=0
+    owners=[];cursor=0;capital_roles=_v105_capital_roles_for_raw(raw) if client=='Capital One' else []
+    capital_result=None
     # Match actual displayed employer/title headings in source order, not any
     # occurrence inside a summary, skill or other employer's bullet list.
-    if exact:
+    if capital_roles:
+        capital_result=_v105_capital_owned_check(capital_roles,paras)
+        covered=capital_result['items'];missing.extend(capital_result['missing']);sections.add('work')
+        _v86_record(client,'v105_word_role_ownership',capital_result)
+    elif exact:
         for role in exact:
             co=_v99_compare_text(role['Company']);title=_v99_compare_text(role['Title'])
             hit=next((i for i in range(cursor,len(paras)) if co and co in _v99_compare_text(paras[i]) and title and title in _v99_compare_text(' '.join(paras[i:i+3]))),None)
@@ -32543,8 +32583,8 @@ def _v98_final_source_audit(path,raw,client,mapping):
         # Audit original history and explicit standalone technical sections.
         # Correctly separated metadata, dates and credentials are checked in
         # their appropriate fields instead of demanding a single fused string.
-        for b in blocks:
-            t=_strip_list_marker_only(b['text']);kind=_v99_section_kind(t)
+        for bi,b in enumerate(blocks):
+            t=_strip_list_marker_only(b['text']);kind=_v105_contextual_section(blocks,bi) if client=='Deloitte' else _v99_section_kind(t)
             if kind:
                 work=kind=='work' or client=='Deloitte' and kind in ('technical','independent');sections.add(kind);continue
             if not work:continue
@@ -32588,9 +32628,15 @@ def _v98_final_source_audit(path,raw,client,mapping):
     if client=='Deloitte' and mapping.get('_V102RequestedMatrix'):_v102_audit_matrix(doc,mapping)
     if client=='Capital One':_v103_audit_promotions(doc,mapping,raw)
     if client=='Navy Federal':_v103_audit_condensed(doc,blocks)
-    missing=list(dict.fromkeys(missing));ownership=bool(exact and len(owners)==len(exact))
+    missing=list(dict.fromkeys(missing));ownership=bool(capital_result and capital_result['verified'] or exact and len(owners)==len(exact))
     _v86_record(client,'v98_unmatched_original_history',missing)
-    _v86_record(client,'v98_final_source_audit',dict(original_blocks=len(blocks),audited_passages=covered,sections=sorted(sections),role_ownership_verified=ownership,unmatched_history=len(missing),status='material source discrepancies require review' if missing else 'verified exact-source role intervals' if ownership else 'partial text coverage; full role ownership not independently established' if covered else 'source structure not independently verified'))
+    copied=(_formatter_active_run(client) or {}).get('v86_qa_details',{}).get('v105_copied_body_audit',{}) if client=='Deloitte' else {}
+    status='material source discrepancies require review' if missing else 'verified exact-source role intervals' if ownership else 'partial text coverage; full role ownership not independently established' if covered else 'no source passages independently audited; compare with original'
+    if copied.get('verified') and not missing:
+        status='verified ordered copied body; separate role-date/tenure evidence audit retained'
+    elif copied and not copied.get('verified'):
+        status='copied-body verification requires review; see separate diagnostics'
+    _v86_record(client,'v98_final_source_audit',dict(original_blocks=len(blocks),audited_passages=covered,sections=sorted(sections),role_ownership_verified=ownership,unmatched_history=len(missing),status=status))
     if missing:
         for i,t in enumerate(missing[:8],1):_v98_review(client,'Work history discrepancy '+str(i),'Compare with original and correct before submitting: '+t[:240])
         if len(missing)>8:_v98_review(client,'Additional history discrepancies',f'{len(missing)-8} further passages could not be verified. See technical diagnostics; compare the entire work history.')
@@ -32710,7 +32756,7 @@ def _v98_capital_override_review(items,corrections):
 
 def _v98_capital_word_audit(pending,mapping,path,remaining):
     raw=pending['raw_text'];blocks=pending.get('source_blocks') or []
-    if blocks and not _SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{}).get('blocks'):_SOURCE_FIDELITY_REGISTRY[_source_key(raw)]={'blocks':blocks}
+    if blocks and not _SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{}).get('blocks'):_SOURCE_FIDELITY_REGISTRY[_source_key(raw)]={'blocks':blocks,'native_blocks':pending.get('native_blocks',[])}
     _v98_final_source_audit(path,raw,'Capital One',mapping)
     for note in (_formatter_active_run('Capital One') or {}).get('v86_qa_details',{}).get('v97_review_items',[]):
         if note not in remaining:remaining.append(note)
@@ -32779,7 +32825,16 @@ def _fannie_skill_reference_audit(payload,idx,timeline):
 def _v98_qa_report(state):
     details=state.get('v86_qa_details',{});items=details.get('submission_review_items',details.get('remaining_submission_review',[])) or []
     source=details.get('pdf_source_integrity',{});audit=details.get('v98_final_source_audit',{})
-    return ['','FINAL SUBMISSION QUALITY REPORT:',f"Source extraction: {source.get('selected','Original source pipeline')}",f"Final historical audit: {audit.get('status','See detailed diagnostics')}",f"Outstanding actionable review items: {len(items)}",*['- '+str(x.get('label',''))+': '+str(x.get('action','')) for x in items], 'Technical diagnostics below distinguish attempted recovery from final output findings.']
+    mode=details.get('v105_submission_mode',{})
+    lines=['','FINAL SUBMISSION QUALITY REPORT:',f"Source extraction: {source.get('selected','Original source pipeline')}",f"Final historical audit: {audit.get('status','See detailed diagnostics')}"]
+    if audit and not audit.get('audited_passages'):
+        copies=details.get('v105_copied_body_audit',{})
+        lines.append('Historical passage audit coverage: 0. '+('Separate copied-body audit verified '+str(copies.get('source_paragraphs',0))+' paragraphs.' if copies.get('verified') else 'Zero unmatched passages is not proof of completeness; compare with the original.'))
+    if mode.get('formatting_only'):
+        lines.extend(['Submission mode: Formatting only; job-tailored sections intentionally blank.',mode.get('message',_V105_FORMAT_ONLY)])
+    elif mode:lines.append('Submission mode: Job-tailored document; standard recruiter review still required.')
+    lines.extend([f"Outstanding actionable review items: {len(items)}",*['- '+str(x.get('label',''))+': '+str(x.get('action','')) for x in items], 'Technical diagnostics below distinguish attempted recovery from final output findings.'])
+    return lines
 
 
 
@@ -33510,6 +33565,8 @@ def _v103_requisition_selectbox(label, options, key, on_change, display_labels=N
     if display_labels is not None:
         # Native option values are unchanged: BH IDs are searchable display text only.
         kwargs['format_func'] = lambda value: display_labels.get(value, value)
+    elif any(_v105_dropdown_label(x)!=x for x in options):
+        kwargs['format_func'] = _v105_dropdown_label
     return st.selectbox(label,options=[x for x in options if x!='None'],index=None,
                         placeholder='Search by job ID or title...',key=key,on_change=on_change, **kwargs) or 'None'
 
@@ -33767,7 +33824,7 @@ def _v103_deloitte_timeline(experience,raw):
         if len(ev)<2:continue
         rid=str(max([int(r['role_id']) for r in timeline if str(r['role_id']).isdigit()]+[0])+1)
         timeline.append(dict(role_id=rid,company=co,dates=dates,evidence=ev,evidence_ids=[dict(id=str(j+1),text=t) for j,t in enumerate(ev)]))
-    return timeline
+    return _v105_deloitte_scoped_timeline(timeline,raw)
 
 
 def _v103_deloitte_dates_present(label,doc,raw):
@@ -33818,6 +33875,465 @@ def _v103_fred_product_skills(ranked,catalog,req,evidence,context):
             result.append(dict(item,skill_name=name,source_category=category,evidence=quote,reason='Explicitly named product with affirmative work-history evidence',work_history_evidence_strength=2));existing.add(key)
     order={'exact_structured_must':0,'required_job_intelligence':1,'manager_priority':2,'exact_structured_nice':3,'preferred_job_intelligence':4,'jd_supported_coverage':5,'additional_high_value':6}
     return sorted(result,key=lambda x:order.get(x.get('source_category'),7))
+
+
+# --- v105: targeted submission readiness, scoped tenure, and independent audits ---
+# These helpers use the existing source registry and avoid additional model/API calls.
+_V105_FORMAT_ONLY = (
+    "Resume formatted without a job description or requisition details. "
+    "The job-tailored Summary and Skills sections have not been generated. "
+    "Select a requisition or enter job details to generate them."
+)
+_V105_SUMMARY_PRIORITY_RULES = """
+PRIORITIZE THE ACTUAL REQUISITION, USING ONLY CANDIDATE EVIDENCE:
+- Allocate distinct summary bullets to the most specific, differentiating must-haves; do not trade an evidenced critical requirement for routine SDLC or generic testing language.
+- For backend roles, prioritize relevant backend engineering, concurrency (async/await, multithreading, task parallelism), distributed computing, queues and messaging, API design, cloud migration and automation when explicitly evidenced and requested. Do not imply every backend developer has these skills.
+- For lead roles, prioritize source-supported technical design, mentoring, delivery coordination, backlog, risks and cross-team delivery. Distinguish collaboration/coordination from formal team leadership or people management; do not upgrade titles.
+- Distinguish building AI-enabled applications (e.g. Azure OpenAI/RAG) from using AI coding assistants (e.g. GitHub Copilot, Claude Code or Codex). When AI-assisted development is relevant, mention directly evidenced tools and their actual use; never equate tool exposure with building AI systems.
+- Preserve metric modality: designed capacity, target, test volume, projected or supported scale are not achieved production throughput, savings or delivered results. Retain exact qualifiers and activity context.
+- Distinguish explicitly declared overall career years from skill-specific time. Count only evidence-owned dated intervals; don't turn an overall tenure claim into a claim about every named technology. A dated assignment proves only its own timeframe, never the full umbrella contract.
+"""
+
+
+def _v105_dropdown_label(value):
+    """Only remove an exactly repeated standalone VMS ID in Bullhorn display text."""
+    parts = str(value or '').split(' - ')
+    if len(parts) >= 4 and re.fullmatch(r'\d+', parts[0].strip()) and re.fullmatch(r'[A-Z][A-Z0-9_]*\d{4,}', parts[1].strip(), re.I):
+        # Do not remove the ID from the actual title stored in the mapping.
+        return ' - '.join(parts[:2] + [p for p in parts[2:-1] if p.strip().casefold() != parts[1].strip().casefold()] + parts[-1:])
+    return value
+
+
+def _v105_linkedin(raw):
+    """One unambiguous public profile URL from the source header; no inference."""
+    from urllib.parse import urlsplit
+    header = '\n'.join(str(raw or '').splitlines()[:14])
+    matches = re.findall(r'(?i)(?<![\w./@-])(?:https?://)?(?:www\.|[a-z]{2}\.)?linkedin\.com/in/[\w%.-]+/?(?:\?[^\s<>|]+)?', header)
+    found = {}
+    for url in matches:
+        url = url.rstrip('.,;:)]')
+        if not re.match(r'https?://', url, re.I): url = 'https://' + url
+        u = urlsplit(url)
+        if u.hostname and (u.hostname == 'linkedin.com' or u.hostname.endswith('.linkedin.com')) and re.fullmatch(r'/in/[\w%.-]+/?', u.path):
+            found.setdefault(u.path.rstrip('/').casefold(), url)
+    return next(iter(found.values())) if len(found) == 1 else ''
+
+
+def _v105_recover_link(mapping, raw, client):
+    if 'Links' not in mapping or str(mapping.get('Links') or '').strip(): return
+    value = _v105_linkedin(raw)
+    if value:
+        mapping['Links'] = value
+        _v86_record(client, 'v105_source_link_recovery', {'field': 'LinkedIn / GitHub / Portfolio Link', 'value': value, 'source': 'Unique explicit resume header URL; form field was empty'})
+
+
+def _v105_former_client_value(manager, dates):
+    parts = [str(x or '').strip() for x in (manager, dates) if str(x or '').strip()]
+    return 'Y' + (' - ' + ', '.join(parts) if parts else '')
+
+
+def _v105_capital_context_items(manager, dates, availability, former):
+    """Confirm conflicting data without assuming employment end or availability."""
+    items = []
+    def add(label, action):
+        items.append(dict(kind='manual', label=label, action=action))
+    if str(former).strip().upper() == 'Y':
+        if not str(manager or '').strip():
+            add('Former Capital One manager', 'Confirm the manager name required by the client template. Do not guess.')
+        if not str(dates or '').strip():
+            add('Former Capital One assignment dates', 'Confirm the assignment dates required by the client template.')
+    if re.search(r'\b(?:immediate(?:ly)?|asap|right away)\b', str(availability or ''), re.I):
+        t = str(dates or '')
+        m = re.search(r'\b(?:end(?:ing)?(?:\s+date)?(?:\s+of)?|through|until)\s*[:=]?\s*(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b', t, re.I)
+        if m:
+            today = _formatter_today_eastern()
+            try:
+                year = int(m[3]) if m[3] else today.year
+                if year < 100: year += 2000
+                future = date(year, int(m[1]), int(m[2])) > today
+                # A yearless date is ambiguous; only flag if it is future this year or the entered assignment is explicitly active.
+                ambiguous_active = not m[3] and bool(re.search(r'\b(?:current(?:ly)?|active|ongoing|present)\b', t, re.I))
+                if future or ambiguous_active:
+                    add('Availability to start', 'Confirm immediate availability against the entered assignment end date. Both original form values were retained.')
+            except ValueError:
+                pass
+    return items
+
+
+def _v105_source_overview(raw):
+    """Offer source text for a formatting-only run, never insert it as tailored claims."""
+    result = {}
+    section = ''
+    blocks = _source_blocks_for_text(raw)
+    for i,b in enumerate(blocks):
+        t = str(b.get('text', '')).strip()
+        k = _v105_contextual_section(blocks,i)
+        if re.fullmatch(r'(?:summary of experience|summary of qualifications)', t.strip(' :'), re.I): k = 'summary'
+        if k:
+            section = k if k in ('summary', 'technical') else ''
+            continue
+        if section and t:
+            result.setdefault(section, []).append(t)
+    return {k: '\n'.join(v)[:12000] for k,v in result.items() if v}
+
+
+def _v105_contextual_section(blocks, i):
+    """'Professional Summary' may be a mislabeled employment heading, not all summaries."""
+    t = str(blocks[i].get('text', ''))
+    kind = _v99_section_kind(t)
+    if kind != 'summary' or not re.fullmatch(r'(?:professional|career|work)\s+summary\s*:?', t.strip(), re.I):
+        return kind
+    nearby = []
+    for b in blocks[i+1:i+7]:
+        if _v99_section_kind(b.get('text', '')): break
+        nearby.append(b)
+    for j,b in enumerate(nearby[:3]):
+        line = str(b.get('text',''))
+        if b.get('is_list') or len(line) > 300: continue
+        if not re.search(_FANNIE_RANGE_PATTERN, line, re.I): continue
+        if not re.search(r'[A-Za-z]{2}', re.sub(_FANNIE_RANGE_PATTERN, '', line, flags=re.I)): continue
+        following = ' '.join(str(x.get('text','')) for x in nearby[j+1:j+4])
+        if re.search(r'\b(?:developer|engineer|manager|analyst|architect|consultant|specialist|administrator|lead|responsibilities|duties)\b', line+' '+following, re.I):
+            return 'work'
+    return kind
+
+
+def _v105_content_key(value):
+    """Compare visible content, ignoring only layout whitespace, bullet glyphs and dash style."""
+    v = unicodedata.normalize('NFKC', str(value or '')).replace('\u00ad','').replace('\u200b','').replace('\ufeff','')
+    v = re.sub(r'[\u2022\u2023\u25cf\uf0b7\u00b7]', '', v)
+    v = v.translate(str.maketrans({'–':'-','—':'-','’':"'",'‘':"'",'“':'"','”':'"'}))
+    return re.sub(r'\s+', '', v).casefold()
+
+
+def _v105_xml_paragraphs(elements):
+    """Independent visible paragraph sequence, including nested table and content-control text."""
+    out = []
+    for element in elements:
+        for node in element.iter():
+            if node.tag.rsplit('}',1)[-1] != 'p': continue
+            value = _xml_text(node)
+            if _v105_content_key(value): out.append(value)
+    return out
+
+
+def _v105_deloitte_body_check(source_path, output_path, start):
+    """Verify the actual final Word body against the chosen immutable source boundary."""
+    source = docx.Document(source_path)
+    target = docx.Document(output_path)
+    elements = [e for e in source.element.body if e.tag.rsplit('}',1)[-1] in ('p','tbl','sdt','customXml')]
+    if not isinstance(start,int) or start < 0 or start >= len(elements):
+        return dict(verified=False, source_paragraphs=0, reason='Source body boundary unavailable', missing=[], extra=[])
+    expected = _v105_xml_paragraphs(elements[start:])
+    actual = _v105_xml_paragraphs(target.element.body)
+    a = [_v105_content_key(x) for x in expected]
+    b = [_v105_content_key(x) for x in actual]
+    hits = [i for i,x in enumerate(b) if a and x == a[0]]
+    # Require a unique boundary or a uniquely exact suffix; never accept a repeated summary keyword as the body.
+    exact = [i for i in hits if b[i:] == a]
+    pos = exact[0] if len(exact)==1 else hits[0] if len(hits)==1 else None
+    if pos is None:
+        return dict(verified=False, source_paragraphs=len(a), rendered_paragraphs=0, reason='No unique final source-body anchor', missing=expected[:3], extra=[])
+    tail=b[pos:]
+    from collections import Counter
+    lost=Counter(a)-Counter(tail);added=Counter(tail)-Counter(a)
+    missing=[expected[a.index(key)] for key in lost for _ in range(lost[key])]
+    extra=[actual[pos+tail.index(key)] for key in added for _ in range(added[key])]
+    return dict(verified=bool(a and a==tail), content_verified=bool(a and not lost and not added),
+                source_paragraphs=len(a), rendered_paragraphs=len(tail), order_verified=a==tail,
+                missing=missing, extra=extra, reason='Exact ordered visible body' if a==tail else 'Body content or order differs')
+
+
+def _v105_audit_deloitte_body(source_path, output_path, mapping):
+    try:
+        result = _v105_deloitte_body_check(source_path,output_path,mapping.get('_V105CopiedBodyStart'))
+        if not result['verified']:
+            # Existing native-source inventory relocation deliberately changes the order of some exact source lines.
+            relocated = (_formatter_active_run('Deloitte') or {}).get('v86_qa_details',{}).get('v99_relocated_technical_items',[])
+            if result.get('content_verified') and relocated:
+                # Do not claim order or role ownership verified solely from matching a multiset.
+                result['reason']='All source paragraphs retained; intentional technical inventory relocation; order requires review'
+            _v98_review('Deloitte','Copied resume body verification','Compare the final resume body with the original, including its section order. '+result['reason']+'.')
+        _v86_record('Deloitte','v105_copied_body_audit',result)
+    except Exception as exc:
+        _v86_record('Deloitte','v105_copied_body_audit',dict(verified=False,source_paragraphs=0,reason='Independent body check could not complete'))
+        _v98_review('Deloitte','Copied resume body verification','Compare the complete copied body with the original; independent verification could not complete.')
+        _record_formatter_run_warning('Deloitte','Independent copied body verification unavailable.',str(exc))
+
+
+def _v105_capital_explicit_roles(blocks):
+    """Strict adapter for labelled Client / Role headers; do not claim coverage for unfamiliar layouts."""
+    headers=[]
+    i=0
+    while i<len(blocks):
+        t=str(blocks[i].get('text','')).strip()
+        if not blocks[i].get('is_list') and re.match(r'^Client\s*:', t, re.I):
+            parts=[t]; end=i+1
+            while end<min(i+4,len(blocks)) and not re.search(r'\bRole\s*:', ' '.join(parts), re.I) and not blocks[end].get('is_list'):
+                parts.append(str(blocks[end].get('text','')));end+=1
+            joined=' '.join(parts)
+            m=re.search(_FANNIE_RANGE_PATTERN,joined,re.I)
+            role=re.search(r'\bRole\s*:\s*(.+?)(?:\s+Responsibilities\s*:?\s*$|$)',joined,re.I)
+            if not m or not role or not _fannie_parse_any_date_range(m.group()):return []
+            co=re.sub(r'^Client\s*:\s*','',joined[:m.start()],flags=re.I).strip(' |,')
+            co=co.split(',')[0].strip()
+            if not co or not role[1].strip():return []
+            headers.append((i,end,co,m.group(),role[1].strip()))
+            i=end;continue
+        i+=1
+    if not headers:return []
+    rows=[]
+    for n,(begin,after,co,dates,title) in enumerate(headers):
+        end=headers[n+1][0] if n+1<len(headers) else len(blocks)
+        end=next((j for j in range(after,end) if _v99_section_kind(blocks[j]['text']) in ('academic','credentials','independent','technical')),end)
+        items=[]
+        for b in blocks[after:end]:
+            t=_strip_list_marker_only(b['text'])
+            if not t or re.fullmatch(r'(?:responsibilities|duties)\s*:?',t,re.I) or _looks_like_pagination_artifact(t):continue
+            if b.get('is_list') or re.match(r'^(?:Environment(?: & Tools)?|Technologies|Tech Stack)\s*:',t,re.I) or len(t.split())>=5:
+                items.append(t)
+            else:
+                # Ambiguous unlabelled short source text may be another header or
+                # continuation. Fall back to existing partial audit, never certify it.
+                return []
+        if not items:return []
+        rows.append(dict(Company=co,Dates=dates,Title=title,Bullets=items))
+    return rows
+
+
+def _v105_capital_owned_check(roles, rendered_lines):
+    """Check ordered items inside distinct company/date/title windows (repeated employers remain separate)."""
+    locations=[];missing=[];cursor=0
+    lines=[str(x) for x in rendered_lines if str(x).strip()]
+    for r in roles:
+        co=_v99_compare_text(r['Company']);dates=_v99_compare_text(r['Dates']);title=_v99_compare_text(r['Title'])
+        hit=None
+        for i in range(cursor,len(lines)):
+            start=_v99_compare_text(lines[i])
+            if not start.startswith(co) or start not in (co,co+dates,co+dates+title,co+title):continue
+            vicinity=_v99_compare_text(' '.join(lines[i:i+3]))
+            if dates in vicinity and title in vicinity:hit=i;break
+        if hit is None:
+            missing.append('Employment heading: '+r['Company']+' / '+r['Dates']+' / '+r['Title'])
+            continue
+        locations.append((hit,r));cursor=hit+1
+    checked=0
+    for i,(begin,r) in enumerate(locations):
+        end=locations[i+1][0] if i+1<len(locations) else len(lines)
+        window=_v105_content_key(' '.join(lines[begin:end]));offset=0
+        from collections import Counter
+        expected=Counter(_v105_content_key(t) for t in r['Bullets'])
+        checked+=len(r['Bullets'])
+        for t in r['Bullets']:
+            key=_v105_content_key(t)
+            pos=window.find(key,offset)
+            if pos<0:missing.append(r['Company']+' / '+r['Dates']+': '+t)
+            else:offset=pos+len(key)
+        for key,count in expected.items():
+            if len(key)>=25 and not any(key!=x and key in x for x in expected) and window.count(key)>count:
+                missing.append(r['Company']+' / '+r['Dates']+': repeated source item '+key[:160])
+        for other in roles:
+            if other is r:continue
+            for t in other['Bullets']:
+                key=_v105_content_key(t)
+                if len(key)>=35 and key not in expected and not any(key in x for x in expected) and key in window:
+                    missing.append(r['Company']+' / '+r['Dates']+': item from another source role: '+t)
+    return dict(verified=bool(roles and len(locations)==len(roles) and not missing),roles=len(roles),matched_roles=len(locations),items=checked,missing=list(dict.fromkeys(missing)))
+
+
+def _v105_capital_roles_for_raw(raw):
+    entry=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{})
+    return _v105_capital_explicit_roles(entry.get('native_blocks') or _source_blocks_for_text(raw))
+
+
+def _v105_capital_pdf_ownership(pdf, raw, remaining, roles=None):
+    roles=roles if roles is not None else _v105_capital_roles_for_raw(raw)
+    if not roles:
+        _v86_record('Capital One','v105_pdf_role_ownership',dict(verified=False,reason='No supported explicit client/role source structure; existing PDF audit remains active'))
+        return
+    import fitz
+    with fitz.open(pdf) as doc:
+        lines=[line for page in doc for line in page.get_text().splitlines()]
+    result=_v105_capital_owned_check(roles,lines)
+    _v86_record('Capital One','v105_pdf_role_ownership',result)
+    if not result['verified']:
+        remaining.append(dict(kind='manual',label='Final PDF role ownership',action='Compare role headings, dates and source responsibilities in the final PDF: '+' | '.join(result['missing'][:5])))
+
+
+def _v105_academic_parenthetical_year(mapping,raw,client):
+    blocks=_source_blocks_for_text(raw)
+    for key in list(mapping):
+        if not re.fullmatch(r'School\d+',key):continue
+        i=key[6:];school=str(mapping.get(key,'') or '');degree=str(mapping.get('Degree'+i,'') or '')
+        if not school or not degree or re.search(r'\b(?:19|20)\d{2}\b',degree):continue
+        hits=[]
+        for start,end in _education_section_ranges(blocks):
+            for b in blocks[start:end]:
+                t=b['text'];m=re.search(r'\(((?:19|20)\d{2})\)\s*$',t)
+                if not m:continue
+                prefix=_v99_academic_norm(t[:m.start()])
+                s=_v99_academic_norm(clean_school(school));d=_v99_academic_norm(degree)
+                if s and d and s in prefix and d in prefix:
+                    hits.append((m[1],t))
+        if len(hits)==1:
+            year,source=hits[0]
+            mapping['Degree'+i]=degree+' ('+year+')'
+            status,evidence=_v86_education_status(dict(School=school,Degree=degree),raw)
+            mapping['DegreeStatus'+i]=status
+            if client=='Navy Federal':mapping['Completed'+i]=status
+            _v86_record(client,'v105_academic_parenthetical_year_'+i,dict(year=year,source=source,completion_status=status))
+
+
+def _v105_assignment_header(text, merged=False):
+    """A client/project heading with an explicit bounded interval, not a dated bullet."""
+    t=str(text or '').strip()
+    # Native layout may merge the parent dates, concurrency note and first child.
+    if merged:
+        t=re.split(r'\b(?:roles|engagements|projects|assignments)\s+below\s+',t,flags=re.I)[-1]
+    m=re.search(_FANNIE_RANGE_PATTERN,t,re.I)
+    if not m or t[m.end():].strip():return None
+    label=t[:m.start()].strip(' |–—-')
+    if len(label)>100 or not re.search(r'(?i)^(?:client|project|assignment|engagement)\b|\b(?:client|project|assignment|engagement)$',label):return None
+    if not _fannie_parse_any_date_range(m.group()):return None
+    return label,m.group()
+
+
+def _v105_deloitte_scoped_timeline(timeline,raw):
+    """Replace explicit umbrella intervals with documented child-owned intervals.
+    Unallocated across-client responsibilities remain in the resume, not in dated tenure.
+    """
+    blocks=_source_blocks_for_text(raw);out=[];replaced=[];skip=set();nextid=max([int(r['role_id']) for r in timeline if str(r['role_id']).isdigit()]+[0])+1
+    for r in timeline:
+        if r.get('_v103_project') or str(r['role_id']) in skip:continue
+        company=str(r.get('company',''));parent_dates=_fannie_parse_any_date_range(r.get('dates',''))
+        if not company or not parent_dates:continue
+        anchors=[]
+        for i,b in enumerate(blocks):
+            t=str(b.get('text',''))
+            if b.get('is_list') or not _v99_compare_text(company) in _v99_compare_text(t):continue
+            # Exact company token boundary; avoid a different employer or a reference in an unrelated responsibility.
+            if not re.search(r'(?<!\w)'+re.escape(company)+r'(?!\w)',t,re.I):continue
+            m=re.search(_FANNIE_RANGE_PATTERN,t,re.I)
+            if m and _fannie_parse_any_date_range(m.group())==parent_dates:anchors.append((i,m,t))
+            elif i+1<len(blocks) and not blocks[i+1].get('is_list'):
+                u=t+' '+blocks[i+1]['text'];m=re.search(_FANNIE_RANGE_PATTERN,u,re.I)
+                if m and _fannie_parse_any_date_range(m.group())==parent_dates:anchors.append((i+1,m,u))
+        if len(anchors)!=1:continue
+        a,parent_match,combined=anchors[0]
+        if not re.search(r'\b(?:consult(?:ant|ing)|contract(?:or|s|ual)?|engagements|assignments)\b',combined,re.I):continue
+        children=[];cur=None
+        tail=combined[parent_match.end():].strip(' |')
+        first=_v105_assignment_header(tail,merged=True)
+        if first:cur=dict(label=first[0],dates=first[1],items=[]);children.append(cur)
+        for j in range(a+1,len(blocks)):
+            b=blocks[j];t=str(b.get('text','')).strip()
+            if _v99_section_kind(t):break
+            if not b.get('is_list'):
+                child=_v105_assignment_header(t)
+                if child:
+                    cur=dict(label=child[0],dates=child[1],items=[]);children.append(cur);continue
+                if re.search(_FANNIE_RANGE_PATTERN,t,re.I):
+                    # A different dated employer begins; do not absorb its responsibilities.
+                    break
+                if re.fullmatch(r'(?:across|all|multiple|various)\s+(?:clients|projects|assignments|engagements)\s*:?',t,re.I):
+                    cur=None;continue
+                if re.match(r'^(?:client|project|assignment|engagement)\s*:',t,re.I):
+                    cur=None;continue
+            if cur and (b.get('is_list') or re.match(r'^(?:Environment|Technologies|Tech Stack)\s*:',t,re.I)):
+                cur['items'].append(_strip_list_marker_only(t))
+        if not children:continue
+        # Do not accept any child outside parent's explicit interval.
+        valid=[]
+        for child in children:
+            span=_fannie_parse_any_date_range(child['dates'])
+            if span and parent_dates[0][:2]<=span[0][:2] and span[1][:2]<=parent_dates[1][:2] and child['items']:
+                valid.append(child)
+        # The parent is no longer reliable as a general dated skill interval,
+        # even if a child cannot be used. Never borrow undated shared evidence.
+        skip.add(str(r['role_id']))
+        for child in valid:
+            ev=child['items'];rid=str(nextid);nextid+=1
+            out.append(dict(role_id=rid,company=company,dates=child['dates'],project=child['label'],_v105_assignment=True,_v103_project=True,evidence=ev,evidence_ids=[dict(id=str(k+1),text=x) for k,x in enumerate(ev)]))
+            # Remove duplicate AI-extracted child only if same interval and same source evidence.
+            keys={_v105_content_key(x) for x in ev}
+            for other in timeline:
+                if other is r or _fannie_parse_any_date_range(other.get('dates',''))!=_fannie_parse_any_date_range(child['dates']):continue
+                if any(_v105_content_key(x) in keys for x in other.get('evidence',[])):
+                    skip.add(str(other['role_id']))
+        replaced.append(dict(company=company,parent_dates=r['dates'],assignments=[dict(label=x['label'],dates=x['dates'],evidence_items=len(x['items'])) for x in valid],undated_shared_scope='Excluded from dated tenure'))
+    if replaced:
+        _v86_record('Deloitte','v105_assignment_tenure_scoping',replaced)
+        # Preserve unrelated role IDs and deterministic source order by inserting child rows at the parent position.
+        result=[]
+        emitted=set()
+        for r in timeline:
+            if str(r['role_id']) not in skip:result.append(r)
+            else:
+                for child in out:
+                    if child['company']==r.get('company') and child['role_id'] not in emitted:
+                        result.append(child);emitted.add(child['role_id'])
+        result.extend(x for x in out if x['role_id'] not in emitted)
+        return result
+    return timeline
+
+
+def _v105_combined_skill_supported(label,role,selected):
+    label=re.sub(r'\s+',' ',str(label or '')).strip().casefold()
+    if label not in ('.net & azure','.net and azure','net & azure','net and azure'):return True
+    # Positive evidence for both components must belong to the SAME dated role/assignment.
+    dotnet=r'(?<!\w)(?:asp\s*\.\s*net|vb\s*\.\s*net|\.\s*net|net developer)(?!\w)'
+    azure=r'\bazure\b'
+    work=_v98_affirmative_text('\n'.join(role.get('evidence',[])))
+    chosen=_v98_affirmative_text(selected)
+    return bool(re.search(dotnet,work,re.I) and re.search(azure,work,re.I) and re.search(dotnet+'|'+azure,chosen,re.I))
+
+
+def _v105_documented_months(timeline):
+    intervals=[];now=_formatter_today_eastern();today=now.year*12+now.month-1
+    for role in timeline:
+        span=_fannie_parse_any_date_range(role.get('dates',''))
+        if not span:continue
+        a,b=span
+        start=a[0]*12+(12 if a[2]=='year' else a[1])-1
+        end=min(today,b[0]*12+(1 if b[2]=='year' else b[1])-1)
+        if end>=start:intervals.append((start,end))
+    merged=[]
+    for start,end in sorted(intervals):
+        if merged and start<=merged[-1][1]:merged[-1]=(merged[-1][0],max(merged[-1][1],end))
+        else:merged.append((start,end))
+    return sum(b-a for a,b in merged)
+
+
+def _v105_deloitte_summary_tenure(payload,timeline):
+    """Retain nonnumerical expertise, not a potentially misleading career-duration claim.
+    A dated union is a documented bound, not proof that a source declaration is false.
+    """
+    out=dict(payload);anchor=str(out.get('SUMMARY1','') or '')
+    if len(timeline)<2:return out
+    months=_v105_documented_months(timeline)
+    m=_DELOITTE_V88_YEARS.search(anchor)
+    if not m or not months or int(m['num'])*12<=months:return out
+    # Only simple grammatical 'with X years of experience' or 'X years of experience'.
+    match=re.search(r'(?i)\b(with\s+)?(?:(?:over|more than|approximately|about|nearly|at least)\s+)?\d{1,2}\+?\s+(?:years?|yrs?)\s+of\s+((?:[a-zA-Z][a-zA-Z-]*\s+){0,4}experience)\b',anchor)
+    if not match:return out
+    replacement=('with ' if match[1] else '')+match[2]
+    out['SUMMARY1']=anchor[:match.start()]+replacement+anchor[match.end():]
+    _v86_record('Deloitte','v105_summary_tenure_scope',dict(source_stated=anchor,documented_union_months=months,final=out['SUMMARY1'],reason='Avoid numerical career claim beyond visible dated intervals; additional experience may exist but is not independently established.'))
+    return out
+
+def _v105_metric_modality_issue(value, evidence):
+    """Only flag explicit capacity-to-achievement upgrades on the exact same numeric metric."""
+    qualifiers=r'\b(?:designed\s+to|architected\s+to|capacity|target(?:ed)?|projected|load\s+test(?:ed|ing)?|up\s+to)\b'
+    actual=r'\b(?:processed|handled|served|delivered|achieved|saved|reduced|increased|supported|managed)\b'
+    claims=_v97_numeric_claims(value)
+    for literal,norm in claims:
+        if 'year' in norm:continue
+        clauses=re.split(r'[;.!?]\s+|\n',str(value))
+        clause=next((c for c in clauses if literal in c),str(value))
+        if not re.search(actual,clause,re.I) or re.search(qualifiers,clause,re.I):continue
+        source=[v for v in str(evidence).splitlines() if norm in {n for _,n in _v97_numeric_claims(v)}]
+        if source and all(re.search(qualifiers,v,re.I) for v in source):return literal
+    return ''
 
 
 st.markdown("""
