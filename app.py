@@ -1,4 +1,4 @@
-# v106: actionable required-field review, source-owned recovery, and evidence-led Freddie MSP comments.
+# v107: require applied, verified education answers before any Word submission download; separate qualification review.
 # v104 native Fannie/Freddie Bullhorn ID enrichment is retained unchanged.
 # v103: production-path source recovery, dated project evidence, and recruiter usability.
 # v102: source-owned credentials, coursework, standalone sections, matrix completeness and date precision.
@@ -4382,7 +4382,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v106"
+_FORMATTER_BUILD_VERSION = "v107"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -22750,11 +22750,11 @@ def _v95_review_items(mapping, client, rendered_path=None, include_warnings=True
     return items
 
 
-def _v95_show_review(items, pdf=False):
+def _v95_show_review(items, pdf=False, caption=None):
     if not items:return
     with st.container(border=True):
         st.markdown('**Items to review before submission**')
-        st.caption('Confirm the following information before submitting.' if pdf else 'Download the Word document and complete or verify the items below before submitting.')
+        st.caption(caption or ('Confirm the following information before submitting.' if pdf else 'Download the Word document and complete or verify the items below before submitting.'))
         for item in items:
             import html
             st.markdown('<p style="font-weight:650;overflow-wrap:anywhere">'+html.escape(str(item['label']))+'</p>',unsafe_allow_html=True)
@@ -31964,20 +31964,27 @@ def _v98_clear_result():
     st.session_state.pop(_V98_RESULT,None)
 
 
-def _v98_review_gate(items, record, pdf=False):
-    if not items:return True
+def _v98_review_gate(items, record, pdf=False, education_pending=False):
+    # A general acknowledgement cannot override the Word education gate.
+    # Capital One's existing separate PDF review flow is not changed.
+    education_pending = not pdf and (education_pending or any(_v107_degree_completion_item(x) for x in items))
+    if not items:return not education_pending
     required=[x for x in items if _v106_review_class(x)=='required']
     advisory=[x for x in items if _v106_review_class(x)!='required']
-    if required:
-        st.error(f"NOT SUBMISSION-READY: {len(required)} required correction(s) remain. Do not submit an unchanged copy.")
-        _v95_show_review(required,pdf=pdf)
+    other_required=[x for x in required if not (education_pending and _v107_degree_completion_item(x))]
+    if other_required:
+        st.error(f"NOT SUBMISSION-READY: {len(other_required)} additional required correction(s) remain. Do not submit an unchanged copy." if education_pending else f"NOT SUBMISSION-READY: {len(other_required)} required correction(s) remain. Do not submit an unchanged copy.")
+        _v95_show_review(other_required,pdf=pdf,caption='Review these additional required corrections before submitting.' if education_pending else None)
     if advisory:
         st.warning(f"{len(advisory)} qualification or other review item(s). Verify them before submitting; do not invent missing experience.")
-        _v95_show_review(advisory,pdf=pdf)
+        _v95_show_review(advisory,pdf=pdf,caption='Review and verify these qualifications before submitting.')
+    if education_pending:
+        # No draft acknowledgement (or advisory acknowledgement) until all
+        # identified degree statuses are saved and verified in the actual Word file.
+        return False
     if required:
         return st.checkbox('I understand this is an incomplete DRAFT and must be corrected before submission.',key='_v106_draft_ack_'+record['run_id']+'_'+hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()[:10])
     return st.checkbox('I have reviewed the qualifications and will confirm or disclose outstanding concerns before submission.',key='_v106_advisory_ack_'+record['run_id']+'_'+hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()[:10])
-
 
 def _freddie_internal_package_review(item):
     label = str(item.get('label', '')).strip().casefold()
@@ -31992,9 +31999,17 @@ def _v98_present_result(client,upload):
     if result['client']!=client or result['fingerprint']!=_v98_fingerprint(client,upload):
         _v98_clear_result();return
     visible_items=[x for x in result['items'] if client!='Freddie Mac' or not _freddie_internal_package_review(x)]
-    visible_items=_v106_degree_review(result,visible_items)
+    visible_items,education_pending=_v106_degree_review(result,visible_items)
     required=[x for x in visible_items if _v106_review_class(x)=='required']
-    unlocked=_v98_review_gate(visible_items,result)
+    unlocked=_v98_review_gate(visible_items,result,education_pending=education_pending)
+    if education_pending:
+        # Importantly, do not register a download widget with the incomplete
+        # document bytes, even as a disabled download button.
+        with st.container(border=True):
+            st.subheader('Download generated document')
+            st.caption('Download is locked until the required education answers above have been applied and verified.')
+            st.button('Download Generated Document',disabled=True,key='_v107_education_locked_'+result['run_id'])
+        return
     draft=bool(required)
     if result.get('confirmed_corrections'):
         st.success('Saved and verified in the Word document: '+', '.join(c['label']+' — '+c['confirmed'] for c in result['confirmed_corrections']))
@@ -32005,7 +32020,6 @@ def _v98_present_result(client,upload):
         if not unlocked:st.caption('Review and acknowledge the outstanding items above to enable this download.')
     if not visible_items:st.success('Document generated with no outstanding visible review items. Complete the standard recruiter review before submitting.')
     elif not draft:st.info('Qualification review remains necessary. The document has no outstanding required corrections identified by the review.')
-
 
 def _v98_source_name(raw, entered):
     if not entered:return ''
@@ -32072,7 +32086,7 @@ def _v98_word_review(client,mapping,out_file,raw,upload,package=None,audit=True)
             filtered.append(item)
         items=_v99_final_review_filter(filtered,mapping,out_file,raw,client)
         for row in _v106_degree_cells(finaldoc):
-            if _v95_missing(row['status']) and not any(x.get('label')==row['label'] and 'confirm degree completion' in str(x.get('action','')).casefold() for x in items):
+            if not _v107_degree_answer_valid(row['status']) and not any(x.get('label')==row['label'] and 'confirm degree completion' in str(x.get('action','')).casefold() for x in items):
                 items.append(dict(kind='manual',label=row['label'],action='Confirm degree completion and enter Yes or No in the education table.'))
         if client=='Freddie Mac':
             for index,concern in enumerate((package or {}).get('internal_qualification_review',[]),1):
@@ -32084,7 +32098,7 @@ def _v98_word_review(client,mapping,out_file,raw,upload,package=None,audit=True)
         _record_formatter_run_warning(client,'Final review could not complete.',str(exc))
     _v86_record(client,'submission_review_items',items)
     visible=[x for x in items if client!='Freddie Mac' or not _freddie_internal_package_review(x)]
-    _v86_record(client,'v106_review_at_generation',dict(required=sum(_v106_review_class(x)=='required' for x in visible),advisory=sum(_v106_review_class(x)!='required' for x in visible),internal_only=len(items)-len(visible),status='draft_pending_corrections' if any(_v106_review_class(x)=='required' for x in visible) else 'review_pending' if visible else 'no_visible_review_items',note='One QA email at generation; any subsequent in-app Word corrections are session-local and are not reflected in this original attachment.'))
+    _v86_record(client,'v106_review_at_generation',dict(required=sum(_v106_review_class(x)=='required' for x in visible),advisory=sum(_v106_review_class(x)!='required' for x in visible),internal_only=len(items)-len(visible),status='education_confirmation_required_download_locked' if any(_v107_degree_completion_item(x) for x in visible) else 'draft_pending_corrections' if any(_v106_review_class(x)=='required' for x in visible) else 'review_pending' if visible else 'no_visible_review_items',note='One QA email at generation; this attachment is the pre-confirmation audit copy. Any subsequent in-app Word corrections are session-local and are not reflected in this original attachment.'))
     with open(out_file,'rb') as f:payload=f.read()
     run=(_formatter_active_run(client) or {}).get('run_id',str(time.time_ns()))
     st.session_state[_V98_RESULT]=dict(client=client,fingerprint=_v98_fingerprint(client,upload),run_id=run,data=payload,filename=os.path.basename(out_file),items=items,package=copy.deepcopy(package or {}),unlocked=not items)
@@ -34506,7 +34520,7 @@ def _v106_patch_degree_bytes(payload,answers):
         matching=[r for r in rows if r['label']==label]
         if len(matching)!=1:raise ValueError('Degree row is missing or ambiguous: '+label)
         r=matching[0]
-        if not _v95_missing(r['status']):raise ValueError('The degree already has a recorded answer: '+label)
+        if _v107_degree_answer_valid(r['status']):raise ValueError('The degree already has a recorded answer: '+label)
         navy_set_cell_text_preserve_format(doc.tables[r['table']].rows[r['row']].cells[2],answer)
         corrections.append(dict(label=label,original=r['status'],confirmed=answer,source='Recruiter-confirmed degree completion'))
     if not corrections:return payload,[]
@@ -34522,21 +34536,57 @@ def _v106_draft_name(name):
     return name if name.startswith('DRAFT_NOT_SUBMISSION_READY_') else 'DRAFT_NOT_SUBMISSION_READY_'+name
 
 
+def _v107_degree_answer_valid(value):
+    return str(value or '').strip().casefold() in ('yes','no')
+
+
+def _v107_degree_completion_item(item):
+    return (not str(item.get('label','')).casefold().startswith('qualification ')
+            and ('confirm degree completion' in str(item.get('action','')).casefold()
+                 or item.get('kind')=='degree'))
+
+
+def _v107_remove_verified_degree_items(items,rows):
+    """Remove only the verified completion instruction; retain other review text."""
+    confirmed={r['label'] for r in rows if _v107_degree_answer_valid(r['status'])}
+    result=[]
+    for x in items:
+        if x.get('label') not in confirmed or not _v107_degree_completion_item(x):
+            result.append(x)
+            continue
+        remaining=re.sub(r'Confirm degree completion and enter Yes or No in the education table\.?','',str(x.get('action','')),flags=re.I).strip()
+        if remaining:
+            result.append(dict(x,action=remaining))
+    return result
+
+
 def _v106_degree_review(record,items):
-    """Review only the delivered bytes; save changes locally and verify the actual output."""
+    """Strict transaction: all pending formal-degree cells must be applied and verified."""
     from io import BytesIO
     try:
         rows=_v106_degree_cells(docx.Document(BytesIO(record['data'])))
     except Exception:
-        return items
-    pending=[r for r in rows if _v95_missing(r['status'])]
-    # Surface missing completion cells even if an upstream warning was absent.
+        # A failed inspection must never be interpreted as completed education.
+        st.error('The generated Word document could not be verified. Please generate the document again. Download is unavailable until verification succeeds.')
+        return items,True
+    pending=[r for r in rows if not _v107_degree_answer_valid(r['status'])]
+    items=_v107_remove_verified_degree_items(items,rows)
+    record['items']=_v107_remove_verified_degree_items(record['items'],rows)
+    # Add a warning even when it was missed by the initial review.
     for r in pending:
-        if not any(x.get('label')==r['label'] and 'confirm degree completion' in str(x.get('action','')).casefold() for x in items):
-            item=dict(kind='manual',label=r['label'],action='Confirm degree completion and enter Yes or No in the education table.')
-            items.append(item);record['items'].append(item) if items is not record['items'] else None
-    if not pending:return items
-    st.error('REQUIRED: Confirm the education table before submitting. Unknown is not Yes or No.')
+        item=dict(kind='manual',label=r['label'],action='Confirm degree completion and enter Yes or No in the education table.')
+        if not any(x.get('label')==r['label'] and _v107_degree_completion_item(x) for x in items):
+            items.append(item)
+        if not any(x.get('label')==r['label'] and _v107_degree_completion_item(x) for x in record['items']):
+            record['items'].append(item)
+    orphaned=[x for x in items if _v107_degree_completion_item(x) and x.get('label') not in {r['label'] for r in pending}]
+    if orphaned:
+        st.error('An education completion review item could not be matched to the generated education table. Please check the source resume and regenerate the document before downloading.')
+        for x in orphaned:st.write(x.get('label','Education'))
+    if not pending:
+        return items,bool(orphaned)
+    st.error(f"REQUIRED: Confirm {len(pending)} education completion answer(s) before downloading.")
+    st.caption('Select Yes or No for every degree below, then click Apply confirmed education answers. If an answer is unknown, verify it with the candidate first.')
     answers={}
     with st.form('_v106_degrees_'+record['run_id']):
         for r in pending:
@@ -34544,25 +34594,31 @@ def _v106_degree_review(record,items):
             answers[r['label']]=st.radio('Degree completed?', ['Not yet confirmed','Yes','No'], horizontal=True,key='_v106_degree_'+record['run_id']+'_'+str(r['table'])+'_'+str(r['row']))
         clicked=st.form_submit_button('Apply confirmed education answers',type='primary')
     if clicked:
-        try:
-            data,corrections=_v106_patch_degree_bytes(record['data'],answers)
-            if not corrections:
-                st.info('No confirmed answers entered. The document remains a draft.')
-            else:
+        if len(answers)!=len(pending):
+            st.error('Some education entries could not be uniquely identified. Please check the source resume and regenerate the document.')
+        elif any(answer not in ('Yes','No') for answer in answers.values()):
+            # Atomic: a click alone, or an incomplete selection, changes no bytes
+            # and cannot enable any download.
+            st.warning('Please select Yes or No for every degree before applying. No education answers have been saved.')
+        else:
+            try:
+                data,corrections=_v106_patch_degree_bytes(record['data'],answers)
+                verified_rows=_v106_degree_cells(docx.Document(BytesIO(data)))
+                if len(corrections)!=len(pending) or len(verified_rows)!=len(rows) or any(not _v107_degree_answer_valid(r['status']) for r in verified_rows):
+                    raise ValueError('Not all degree completion values could be verified.')
                 record['data']=data
-                done={c['label'] for c in corrections}
-                record['items']=[x for x in record['items'] if not (x.get('label') in done and 'confirm degree completion' in str(x.get('action','')).casefold())]
+                record['items']=_v107_remove_verified_degree_items(record['items'],verified_rows)
                 record.setdefault('confirmed_corrections',[]).extend(corrections)
                 record['unlocked']=False
                 st.session_state[_V98_RESULT]=record
                 _v86_record(record['client'],'v106_recruiter_confirmed_corrections',record['confirmed_corrections'])
                 _v86_record(record['client'],'v106_remaining_review',record['items'])
-                # The original generation QA was already sent; never emit duplicates.
+                # Preserve one QA email per generation, and re-inspect actual
+                # saved bytes on the next run before registering any download.
                 st.rerun()
-        except Exception as exc:
-            st.error('Could not safely update education. The unchanged file remains a draft. '+str(exc))
-    return items
-
+            except Exception as exc:
+                st.error('Could not safely apply and verify all education answers. Download remains locked. '+str(exc))
+    return items,True
 
 def _v106_degree_dates(mapping,raw,client):
     """Only retain a year/range that shares an explicit source block with school AND degree."""
