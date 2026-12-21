@@ -1,4 +1,4 @@
-# v105: submission readiness, independent source audits, assignment-scoped tenure, and role-specific summary prioritization.
+# v106: actionable required-field review, source-owned recovery, and evidence-led Freddie MSP comments.
 # v104 native Fannie/Freddie Bullhorn ID enrichment is retained unchanged.
 # v103: production-path source recovery, dated project evidence, and recruiter usability.
 # v102: source-owned credentials, coursework, standalone sections, matrix completeness and date precision.
@@ -4382,7 +4382,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v105"
+_FORMATTER_BUILD_VERSION = "v106"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -6972,6 +6972,7 @@ def _v87_skill_reference_audit(payload, idx, timeline):
     for ref in refs:
         if not isinstance(ref,dict):
             rejected.append({'reference':ref,'reason':'Invalid evidence reference.'});continue
+        ref=_v106_recover_explicit_reference(ref,timeline)
         rid=str(ref.get('role_id','')).strip();eid=str(ref.get('evidence_id','') or '').strip()
         quote=str(ref.get('quote','') or '').strip();role=rows.get(rid)
         if not role:
@@ -7108,6 +7109,12 @@ def _v86_verify_skill_dates(payload, timeline, raw_text, client, count=4, matrix
             accepted=detail.get('accepted',[])
             companies=list(dict.fromkeys(str(x.get('company','')).strip() for x in accepted if str(x.get('company','')).strip()))
             result[f'SKILL{i}COMPANIES']=', '.join(companies) if companies else 'Not specified'
+            uncertain=_v106_umbrella_ai_duration(label,accepted,timeline) if client=='Deloitte' else []
+            if uncertain:
+                detail['v106_umbrella_duration_review']=uncertain
+                detail['verified_years']=''
+                detail['issue']=issue='Dated multi-title employment supports relevant AI/ML work, but the individual project durations are not established.'
+                value=''
         if not value:
             value='Not specified'
             # Date only is useful when the role ownership and date ceiling passed.
@@ -11226,7 +11233,7 @@ def fred_load_vndly_skill_catalog(path=FREDDIE_VNDLY_SKILLS_FILENAME):
     for label in ['Budgeting', 'Business Case Development', 'Business Process Reengineering', 'Confluence', 'Cross-Functional Leadership', 'Executive Communications', 'Financial Modeling', 'Financial Planning', 'Governance', 'PMO', 'Portfolio Management', 'Process Development', 'Roadmap Development', 'Strategic Planning', 'Prompt Engineering', 'LLMOps', 'AI Agents', 'Applied AI', 'Anomaly Detection', 'Root Cause Analysis (RCA)', 'FastAPI', 'Hugging Face', 'Pandas', 'NumPy', 'Artificial Intelligence', 'Predictive Analytics', 'Fraud detection', 'Conflict Management', 'Conflict Resolution', 'Defect Management', 'Functional Testing', 'Requirements Traceability Matrix (RTM)', 'Test Case Development', 'Test Execution', 'Test Planning', 'Test Strategy', 'Anti-Money Laundering (AML)', 'Auditing', 'Bank Reconciliation', 'Compliance', 'Data Entry', 'Know Your Customer (KYC)', 'OFAC', 'Wire Transfers']:
         add_record({"id": None, "skill_name": label, "catalog_tier": "canonical_preferred"})
 
-    for label in ("API Testing", "HP ALM"):
+    for label in ("API Testing", "HP ALM", *_V106_MANUAL_CONFIRMED_SKILLS):
         add_record({"id": None, "skill_name": label, "catalog_tier": "canonical_preferred"})
 
     return sorted(
@@ -15074,6 +15081,7 @@ def fred_validate_vndly_summary(
                 "from candidate evidence: " + ", ".join(token_hits)
             )
 
+    errors.extend(_v106_comment_style_issues(summary,primary,structured_req,vndly_context))
     return errors
 
 
@@ -15110,7 +15118,37 @@ DRAFT COMMENTS:
 {draft_summary}
 
 RULES:
-- 3-5 compact sentences, one paragraph, about 105-155 words and never over 175.
+- Write 4-6 natural sentences in one paragraph, usually 120-175 words; up to
+  195 words only when additional concrete project/credential facts materially
+  strengthen the shortlist case. A narrower candidate may need fewer words.
+- Lead with first name, accurate professional positioning and defensible
+  experience scope. Include relevant documented education, directly pertinent
+  certification, former Freddie/rehire or genuinely helpful onsite logistics
+  when verified. Do not infer degree completion just from dates. Do not omit a role-specific certification in favor of a
+  generic tool list or less important performance metric.
+- Make sentence two or three a specific recent or most relevant named employer
+  PROJECT and what the candidate actually built, maintained, diagnosed or
+  improved, connected naturally to what the actual supplier-call speaker
+  described. Example: "His current work at [employer] is particularly relevant
+  to what [speaker] described on the supplier call, as he develops ...".
+  If the speaker is unknown, use the project evidence without invented names.
+- Follow with 1-3 genuinely distinct project examples or concrete secondary
+  strengths from other employers. Preserve date and ownership scope and explain
+  adjacent experience truthfully; do not transform orchestration support into
+  complete custom application development, or model-code work into model design.
+- Explicitly supplied supplier endorsements, consultant tenure/project history
+  and candidate interest may strengthen the lead; never infer them from a
+  former-worker flag, job timing, job description or internal notes. Relevant
+  candidate-confirmed facts must be present in the candidate evidence.
+- Do not spotlight a nonlocal city/state for a remote-flexible role. Mention
+  location/onsite/start logistics only when positively relevant and confirmed;
+  interview availability is not start availability.
+- Prefer named relevant projects, credentials, specific implementation details
+  and manager-requested experience over unrelated numerical achievements. Avoid
+  repeating the candidate's name each sentence or a generic last-sentence pitch.
+- Use only verifiable candidate facts; internal QA must continue to flag
+  unsupported mandatory requirements. A persuasive comment must not imply a
+  missing core requirement is established. Do not invent evidence or certifications.
 - Use the candidate's FIRST NAME only in narrative prose. Never repeat the full
   legal name inside the Comments paragraph.
 - If the only former-Freddie logistics fact is a combined "Former CW/Employee? Yes"
@@ -15146,7 +15184,7 @@ RULES:
   truthful transferability to the Freddie need.
 - NEVER use an em dash.
 - Never mention "VNDLY requirements" or similar process-oriented matching language.
-- Return 2-8 short candidate-evidence excerpts supporting every claim. Resume
+- Return 2-12 short candidate-evidence excerpts supporting every claim. Resume
   and candidate-clarification evidence must be VERBATIM. UI-entered logistics
   facts may be cited using a concise natural rendering of the structured fact.
 
@@ -15425,8 +15463,37 @@ Use plain business language first and technical detail only where it strengthens
  Do not conflate AI model usage with coding-agent implementation.
 
 LENGTH / STRUCTURE:
-- 3-5 compact sentences as ONE paragraph.
-- Target roughly 105-155 words. Do not exceed 175 words.
+- Write 4-6 natural sentences in one paragraph, usually 120-175 words; up to
+  195 words only when additional concrete project/credential facts materially
+  strengthen the shortlist case. A narrower candidate may need fewer words.
+- Lead with first name, accurate professional positioning and defensible
+  experience scope. Include relevant documented education, directly pertinent
+  certification, former Freddie/rehire or genuinely helpful onsite logistics
+  when verified. Do not infer degree completion just from dates. Do not omit a role-specific certification in favor of a
+  generic tool list or less important performance metric.
+- Make sentence two or three a specific recent or most relevant named employer
+  PROJECT and what the candidate actually built, maintained, diagnosed or
+  improved, connected naturally to what the actual supplier-call speaker
+  described. Example: "His current work at [employer] is particularly relevant
+  to what [speaker] described on the supplier call, as he develops ...".
+  If the speaker is unknown, use the project evidence without invented names.
+- Follow with 1-3 genuinely distinct project examples or concrete secondary
+  strengths from other employers. Preserve date and ownership scope and explain
+  adjacent experience truthfully; do not transform orchestration support into
+  complete custom application development, or model-code work into model design.
+- Explicitly supplied supplier endorsements, consultant tenure/project history
+  and candidate interest may strengthen the lead; never infer them from a
+  former-worker flag, job timing, job description or internal notes. Relevant
+  candidate-confirmed facts must be present in the candidate evidence.
+- Do not spotlight a nonlocal city/state for a remote-flexible role. Mention
+  location/onsite/start logistics only when positively relevant and confirmed;
+  interview availability is not start availability.
+- Prefer named relevant projects, credentials, specific implementation details
+  and manager-requested experience over unrelated numerical achievements. Avoid
+  repeating the candidate's name each sentence or a generic last-sentence pitch.
+- Use only verifiable candidate facts; internal QA must continue to flag
+  unsupported mandatory requirements. A persuasive comment must not imply a
+  missing core requirement is established. Do not invent evidence or certifications.
 - Use the candidate's FIRST NAME only in narrative prose. The full legal name is
   already stored elsewhere in VNDLY and should not be repeated in Comments.
 - IMPORTANT FOR FORMER-FREDDIE STATUS: the current UI field combines CW and
@@ -15446,7 +15513,7 @@ LENGTH / STRUCTURE:
   it to cap, truncate, or alter the candidate's truthful total-career experience.
 - If you state total career experience, use the exact Python-calculated value.
   Do not substitute the VNDLY maximum or another rounded number.
-- Also return VNDLY_SUMMARY_EVIDENCE containing 2-8 short evidence excerpts
+- Also return VNDLY_SUMMARY_EVIDENCE containing 2-12 short evidence excerpts
   that collectively support every candidate claim. Experience/skill/ownership
   evidence must come from the original resume or candidate-confirmed
   clarifications. UI-entered logistics such as former-Freddie status, rehire
@@ -15831,7 +15898,7 @@ Return ONLY:
 
     fred_record_qa("initial_comments", {"text": vndly_summary, "errors": vndly_summary_errors, "evidence_validation": comments_validation})
     actionable_comment_errors = [e for e in vndly_summary_errors
-        if fred_grounding_error_is_hard(e) or "no verified candidate evidence" in e.lower()]
+        if fred_grounding_error_is_hard(e) or "no verified candidate evidence" in e.lower() or e.startswith("MSP comments quality:")]
     if actionable_comment_errors:
         repaired_summary = fred_repair_vndly_summary(
             api_key,
@@ -16036,6 +16103,7 @@ Return ONLY:
 
     ranked_skills = _v98_final_fred_skills(ranked_skills, evidence_ranked_skills, structured_req, candidate_evidence_text, vndly_context)
     ranked_skills = _v103_fred_product_skills(ranked_skills, catalog, structured_req, candidate_evidence_text, vndly_context)
+    ranked_skills = _v106_fred_signal_skills(ranked_skills,catalog,structured_req,candidate_evidence_text,vndly_context,selected_must_items,selected_nice_items)
     fred_record_qa("manual_skills_final", ranked_skills)
     final_keys = {fred_normalize_skill_name(x.get("skill_name")) for x in ranked_skills}
     fred_record_qa("manual_skills_post_rerank_removals", [
@@ -22818,6 +22886,7 @@ def _v95_capital_finalize(pending, mapping, corrections, remaining):
         _v86_record('Capital One','initial_submission_review',pending.get('items',[]))
         _v86_record('Capital One','recruiter_confirmed_corrections',corrections)
         _v86_record('Capital One','remaining_submission_review',remaining)
+        _v86_record('Capital One','v106_review_at_generation',dict(required=sum(_v106_review_class(x)=='required' for x in remaining),advisory=sum(_v106_review_class(x)!='required' for x in remaining),internal_only=0,status='draft_pending_corrections' if error or any(_v106_review_class(x)=='required' for x in remaining) else 'review_pending' if remaining else 'no_visible_review_items',note='Final rendering after recruiter confirmation; corrections recorded separately.'))
         _v86_record('Capital One','v105_submission_mode',dict(formatting_only=bool(pending.get('formatting_only')),message=_V105_FORMAT_ONLY if pending.get('formatting_only') else 'Job-tailored'))
         if error:
             _record_formatter_run_warning('Capital One','PDF conversion failed; Word document supplied.',error)
@@ -22838,13 +22907,16 @@ def _v95_capital_result(resume_file):
         if pending.get('formatting_only'):st.info(_V105_FORMAT_ONLY)
         items=_v101_capital_name_review(pending['items']); mapping=copy.deepcopy(pending['mapping']); corrections=[];remaining=[];invalid=[];invalid_names=[]
         submit=not items
+        context=copy.deepcopy(pending.get('capital_context',{}))
         if items:
             with st.container(border=True):
                 _ui92_section_heading(5,'Review and complete submission')
                 st.markdown('**Resume processing completed.** Confirm the items below before creating the final PDF. Only enter verified candidate information; leave unknown values blank.')
                 with st.form('v95_capital_review_'+pending['run_id']):
                     for i,item in enumerate(items):
-                        st.write(item['label']);st.caption(_v103_name_message(item['action']) if item['kind']=='candidate_name' else item['action'])
+                        if _v106_review_class(item)=='required':st.markdown('**Required: '+str(item['label'])+'**')
+                        else:st.markdown('**'+str(item['label'])+'**')
+                        st.caption(_v103_name_message(item['action']) if item['kind']=='candidate_name' else item['action'])
                         field=item.get('key');old=mapping.get(field,'') if field else ''
                         widget='v95_review_'+pending['run_id']+'_'+str(i)
                         if item['kind']=='candidate_name':
@@ -22856,6 +22928,17 @@ def _v95_capital_result(resume_file):
                         if item['kind']=='degree':
                             answer=st.radio('Degree completed?', ['Unable to confirm','Yes','No'],key=widget,horizontal=True)
                             new='' if answer=='Unable to confirm' else answer
+                        elif item['kind']=='capital_context':
+                            context_field=item['key'];old_value=str(context.get(context_field,'') or '')
+                            if context_field=='availability':
+                                st.caption('Original availability: '+old_value+' | Assignment dates: '+str(context.get('dates','')))
+                            new=st.text_input('Verified value (leave blank if unknown)',key=widget,placeholder=old_value).strip()
+                            if not new:
+                                remaining.append(item)
+                            else:
+                                context[context_field]=new
+                                corrections.append(dict(field='Start' if context_field=='availability' else 'FormerCapitalOne',label=item['label'],original=old_value,confirmed=new,source='Recruiter confirmation'))
+                            continue
                         elif item['kind'] in {'text','onsite'}:
                             new=st.text_input('Confirmed value (optional)',key=widget).strip()
                             if item['kind']=='onsite' and new:new='Onsite/Hybrid - '+new
@@ -22883,7 +22966,13 @@ def _v95_capital_result(resume_file):
                         if new!=old:
                             mapping[field]=new
                             corrections.append(dict(field=field,label=item['label'],original=old,confirmed=new,source='Recruiter confirmation' if new and not _v95_missing(new) else 'Left unresolved'))
-                    clicked=st.form_submit_button('Generate Final PDF',type='primary')
+                    if context.get('former','').strip().upper()=='Y':
+                        mapping['FormerCapitalOne']=_v105_former_client_value(context.get('manager'),context.get('dates'))
+                    if any(c['label']=='Availability to start' and c['field']=='Start' for c in corrections) and context.get('availability') and any(x.get('kind')=='capital_context' and x.get('key')=='availability' for x in items):mapping['Start']=context['availability']
+                    required_remaining=any(_v106_review_class(x)=='required' for x in remaining)
+                    if required_remaining:
+                        st.error('Unresolved required fields will produce an incomplete draft, not a submission-ready PDF.')
+                    clicked=st.form_submit_button('Create reviewed document or incomplete draft',type='primary')
                     if clicked and invalid:st.error('Enter a valid duration and last-used year, or leave the unconfirmed value blank: '+', '.join(invalid))
                     if clicked and invalid_names:st.error(' '.join(invalid_names))
                     submit=clicked and not invalid and not invalid_names
@@ -22909,13 +22998,15 @@ def _v95_capital_result(resume_file):
                     for section,value in result['source_overview'].items():
                         st.text_area('Original '+('summary' if section=='summary' else 'technical skills'),value=value,height=160,disabled=True,key='_v105_source_'+section+'_'+pending['run_id'])
         if result.get('confirmed_name'):st.caption('Confirmed candidate name: '+result['confirmed_name'])
+        draft=any(_v106_review_class(x)=='required' for x in result['remaining']) or not result['pdf']
         unlocked=_v98_review_gate(result['remaining'],pending,pdf=True)
+        if not result['pdf']:st.error('PDF conversion failed; the Word file is not a final submission.')
         with st.container(border=True):
-            _ui89_result_heading()
-            st.download_button('⬇️ Download Generated PDF' if result['pdf'] else '⬇️ Download Generated Word Doc (PDF Failed)',data=result['data'],file_name=result['filename'],mime='application/pdf' if result['pdf'] else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',type='primary',use_container_width=False,on_click='ignore',disabled=not unlocked,key='_v98_capital_download_'+pending['run_id'])
+            st.subheader('Incomplete draft — not submission-ready' if draft else 'Generated document')
+            st.download_button(('Download incomplete PDF draft' if result['pdf'] else 'Download incomplete Word draft') if draft else '⬇️ Download Generated PDF',data=result['data'],file_name=_v106_draft_name(result['filename']) if draft else result['filename'],mime='application/pdf' if result['pdf'] else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',type='secondary' if draft else 'primary',use_container_width=False,on_click='ignore',disabled=not unlocked,key='_v98_capital_download_'+pending['run_id'])
         if result.get('editable'):
             st.caption('Use the editable Word copy if you need to complete or correct the submission, then convert it to PDF before submitting.')
-            st.download_button('Download editable Word copy',data=result['editable'],file_name=result['editable_name'],mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',key='v95_editable_'+pending['run_id'],on_click='ignore',disabled=not unlocked)
+            st.download_button('Download editable Word copy',data=result['editable'],file_name=_v106_draft_name(result['editable_name']) if draft else result['editable_name'],mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',key='v95_editable_'+pending['run_id'],on_click='ignore',disabled=not unlocked)
         if result['pdf'] and not result['remaining'] and not result.get('formatting_only'):st.success('PDF document is ready for download.')
         elif result['pdf'] and not result['remaining']:st.success('Formatting-only PDF is ready for download.')
         elif result['pdf']:st.info('PDF generated with review items. Resolve them before submission.')
@@ -23317,7 +23408,8 @@ def capital_one_app():
                         'template': TEMPLATE_FILENAME, 'projects': standalone_projects,
                         'raw_text': raw_text, 'filename': resume_file.name, 'source_blocks': copy.deepcopy(_source_blocks_for_text(raw_text)),
                         'native_blocks': copy.deepcopy(_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw_text),{}).get('native_blocks',[])),
-                        'formatting_only': formatting_only, 'source_overview': _v105_source_overview(raw_text) if formatting_only else {},
+                        'formatting_only': formatting_only, 'source_overview': _v106_source_overview(raw_text) if formatting_only else {},
+                        'capital_context': {'manager':co_mgr,'dates':co_dates,'availability':co_start,'former':Former_CO},
                     }
 
                 except Exception as e:
@@ -31874,19 +31966,17 @@ def _v98_clear_result():
 
 def _v98_review_gate(items, record, pdf=False):
     if not items:return True
-    severe=any(str(item.get('label','')).startswith(('Work history discrepancy','Additional history discrepancies','Employment heading')) for item in items)
-    if severe:st.error('Material work-history differences require correction. The generated document is an editable review copy, not submission-ready.')
-    st.warning(f'{len(items)} item'+('s' if len(items)!=1 else '')+' require'+('' if len(items)!=1 else 's')+' your attention before submission.')
-    _v95_show_review(items,pdf=pdf)
-    if not record.get('unlocked'):
-        st.caption('Review the items above, then continue to download the document for any necessary updates.')
-        if st.button('Continue to Download',type='primary',key='_v98_continue_'+record['run_id']):
-            record['unlocked']=True
-            if record.get('client'):st.session_state[_V98_RESULT]=record
-            elif '_v95_capital_pending' in st.session_state:st.session_state['_v95_capital_pending']=record
-    if record.get('unlocked'):
-        st.caption('These review instructions remain available after downloading.')
-    return bool(record.get('unlocked'))
+    required=[x for x in items if _v106_review_class(x)=='required']
+    advisory=[x for x in items if _v106_review_class(x)!='required']
+    if required:
+        st.error(f"NOT SUBMISSION-READY: {len(required)} required correction(s) remain. Do not submit an unchanged copy.")
+        _v95_show_review(required,pdf=pdf)
+    if advisory:
+        st.warning(f"{len(advisory)} qualification or other review item(s). Verify them before submitting; do not invent missing experience.")
+        _v95_show_review(advisory,pdf=pdf)
+    if required:
+        return st.checkbox('I understand this is an incomplete DRAFT and must be corrected before submission.',key='_v106_draft_ack_'+record['run_id']+'_'+hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()[:10])
+    return st.checkbox('I have reviewed the qualifications and will confirm or disclose outstanding concerns before submission.',key='_v106_advisory_ack_'+record['run_id']+'_'+hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()[:10])
 
 
 def _freddie_internal_package_review(item):
@@ -31901,17 +31991,20 @@ def _v98_present_result(client,upload):
     if not result:return
     if result['client']!=client or result['fingerprint']!=_v98_fingerprint(client,upload):
         _v98_clear_result();return
-    visible_items = result['items']
-    if client == 'Freddie Mac':
-        # Submission-package checks remain in QA/email, not the recruiter's Word review.
-        visible_items = [x for x in visible_items if not _freddie_internal_package_review(x)]
+    visible_items=[x for x in result['items'] if client!='Freddie Mac' or not _freddie_internal_package_review(x)]
+    visible_items=_v106_degree_review(result,visible_items)
+    required=[x for x in visible_items if _v106_review_class(x)=='required']
     unlocked=_v98_review_gate(visible_items,result)
+    draft=bool(required)
+    if result.get('confirmed_corrections'):
+        st.success('Saved and verified in the Word document: '+', '.join(c['label']+' — '+c['confirmed'] for c in result['confirmed_corrections']))
     with st.container(border=True):
-        _ui89_result_heading()
-        st.download_button('⬇️ Download Generated Document',data=result['data'],file_name=result['filename'],mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',type='primary',use_container_width=False,disabled=not unlocked,on_click='ignore',key='_v98_download_'+result['run_id'])
-        if not unlocked:st.caption('Continue through the review section above to enable downloading.')
-    if visible_items:st.info('Document generated with review items. Complete the indicated updates before submission.')
-    else:st.success('✅ Success! Document is ready for download. Perform the standard resume review before submitting.')
+        st.subheader('Editable draft — not submission-ready' if draft else 'Generated document')
+        st.caption('Complete the required corrections before sending to the client.' if draft else 'Review the document and any qualifications before submitting.')
+        st.download_button('Download incomplete Word draft' if draft else '⬇️ Download Generated Document',data=result['data'],file_name=_v106_draft_name(result['filename']) if draft else result['filename'],mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',type='secondary' if draft else 'primary',use_container_width=False,disabled=not unlocked,on_click='ignore',key='_v98_download_'+result['run_id'])
+        if not unlocked:st.caption('Review and acknowledge the outstanding items above to enable this download.')
+    if not visible_items:st.success('Document generated with no outstanding visible review items. Complete the standard recruiter review before submitting.')
+    elif not draft:st.info('Qualification review remains necessary. The document has no outstanding required corrections identified by the review.')
 
 
 def _v98_source_name(raw, entered):
@@ -31978,6 +32071,9 @@ def _v98_word_review(client,mapping,out_file,raw,upload,package=None,audit=True)
             if client=='Fannie Mae' and 'technology inventory needs confirmation' in label and not (_formatter_active_run(client) or {}).get('v86_qa_details',{}).get('v98_unmatched_original_history') and any('Tech Stack:' in str(v) for k,v in mapping.items() if k.startswith('Bullets')):continue
             filtered.append(item)
         items=_v99_final_review_filter(filtered,mapping,out_file,raw,client)
+        for row in _v106_degree_cells(finaldoc):
+            if _v95_missing(row['status']) and not any(x.get('label')==row['label'] and 'confirm degree completion' in str(x.get('action','')).casefold() for x in items):
+                items.append(dict(kind='manual',label=row['label'],action='Confirm degree completion and enter Yes or No in the education table.'))
         if client=='Freddie Mac':
             for index,concern in enumerate((package or {}).get('internal_qualification_review',[]),1):
                 if str(concern).strip():items.append(dict(kind='manual',label='Qualification '+str(index),action=str(concern)))
@@ -31987,6 +32083,8 @@ def _v98_word_review(client,mapping,out_file,raw,upload,package=None,audit=True)
         items=[dict(kind='manual',label='Final document review',action='The automated review could not complete. Compare the complete output with the original resume before submitting.')]
         _record_formatter_run_warning(client,'Final review could not complete.',str(exc))
     _v86_record(client,'submission_review_items',items)
+    visible=[x for x in items if client!='Freddie Mac' or not _freddie_internal_package_review(x)]
+    _v86_record(client,'v106_review_at_generation',dict(required=sum(_v106_review_class(x)=='required' for x in visible),advisory=sum(_v106_review_class(x)!='required' for x in visible),internal_only=len(items)-len(visible),status='draft_pending_corrections' if any(_v106_review_class(x)=='required' for x in visible) else 'review_pending' if visible else 'no_visible_review_items',note='One QA email at generation; any subsequent in-app Word corrections are session-local and are not reflected in this original attachment.'))
     with open(out_file,'rb') as f:payload=f.read()
     run=(_formatter_active_run(client) or {}).get('run_id',str(time.time_ns()))
     st.session_state[_V98_RESULT]=dict(client=client,fingerprint=_v98_fingerprint(client,upload),run_id=run,data=payload,filename=os.path.basename(out_file),items=items,package=copy.deepcopy(package or {}),unlocked=not items)
@@ -32507,6 +32605,7 @@ def _v98_cleanup_mapping(mapping,raw,client):
     if client!='Deloitte':
         _v103_preserve_academic_year(mapping,raw,client)
         _v105_academic_parenthetical_year(mapping,raw,client)
+        _v106_degree_dates(mapping,raw,client)
     _v105_recover_link(mapping,raw,client)
     if client=='Navy Federal':_v103_navy_mapping(mapping,raw)
     if client=='Capital One':_v103_capital_mapping(mapping,raw)
@@ -32548,6 +32647,7 @@ def _v98_final_source_audit(path,raw,client,mapping):
     if client!='Deloitte':_v98_education_rows(path,mapping)
     if client in ('Fannie Mae','Freddie Mac','Navy Federal'):_v99_relocate_independent_sections(path,raw,client)
     if client=='Capital One':_v100_capital_writing_projects(path,raw)
+    if client=='Navy Federal':_v106_navy_restore_inventory(path,raw,mapping)
     doc=docx.Document(path)
     paras=[p.text for p in doc.paragraphs];text='\n'.join(_xml_text(p) for p in doc.element.body if p.tag.rsplit('}',1)[-1] in ('p','tbl'))
     final=_v99_compare_text(text);blocks=_source_blocks_for_text(raw);missing=[];work=False;sections=set();covered=0
@@ -32632,6 +32732,10 @@ def _v98_final_source_audit(path,raw,client,mapping):
     _v86_record(client,'v98_unmatched_original_history',missing)
     copied=(_formatter_active_run(client) or {}).get('v86_qa_details',{}).get('v105_copied_body_audit',{}) if client=='Deloitte' else {}
     status='material source discrepancies require review' if missing else 'verified exact-source role intervals' if ownership else 'partial text coverage; full role ownership not independently established' if covered else 'no source passages independently audited; compare with original'
+    navy_owned=(_formatter_active_run(client) or {}).get('v86_qa_details',{}).get('v106_role_inventory_recovery',{}) if client=='Navy Federal' else {}
+    if navy_owned.get('complete_owned_source_items') and not missing:
+        status='verified source-owned Navy Federal role items and technology inventories'
+        ownership=True
     if copied.get('verified') and not missing:
         status='verified ordered copied body; separate role-date/tenure evidence audit retained'
     elif copied and not copied.get('verified'):
@@ -32833,6 +32937,10 @@ def _v98_qa_report(state):
     if mode.get('formatting_only'):
         lines.extend(['Submission mode: Formatting only; job-tailored sections intentionally blank.',mode.get('message',_V105_FORMAT_ONLY)])
     elif mode:lines.append('Submission mode: Job-tailored document; standard recruiter review still required.')
+    readiness=details.get('v106_review_at_generation')
+    if readiness:
+        lines.append(f"At generation: {readiness['required']} required correction(s), {readiness['advisory']} advisory item(s), {readiness['internal_only']} internal package item(s).")
+        lines.append('Review state: '+readiness['status']+'. '+readiness['note'])
     lines.extend([f"Outstanding actionable review items: {len(items)}",*['- '+str(x.get('label',''))+': '+str(x.get('action','')) for x in items], 'Technical diagnostics below distinguish attempted recovery from final output findings.'])
     return lines
 
@@ -32852,6 +32960,8 @@ def _v99_section_kind(value):
     if re.fullmatch(r'education(?:\s+(?:&|and)\s+(?:selected\s+)?certifications)?|(?:selected\s+)?certifications\s+(?:&|and)\s+education|academic background|academic qualifications',t):return 'academic'
     if re.fullmatch(r'(?:selected |professional )?certifications?(?:\s+(?:&|and)\s+(?:professional development|training))?|training (?:&|and) certifications|licen[cs]es? (?:&|and) certifications',t):return 'credentials'
     if re.fullmatch(r'(?:professional |executive |profile )?summary|profile|personal statement|about me|summary of qualifications|core capabilities|qualifications',t):return 'summary'
+    if re.fullmatch(r'skills\s*(?:&|and)\s*technologies',t):return 'technical'
+    if re.fullmatch(r'projects\s*(?:&|and)\s*extra',t):return 'independent'
     if re.fullmatch(r'(?:technical|core|key|software|professional) (?:skills|summary|expertise|competencies|proficienc(?:y|ies)|capabilities)(?:\s+(?:&|and)\s+(?:technical governance|technical skills|tools|technologies|expertise|skills))?|core competencies(?:\s+(?:&|and)\s+technical governance)?|skills|competencies|proficiencies|areas of expertise',t) and t!='professional summary':return 'technical'
     if re.fullmatch(r'additional technical experience|technical experience|independent(?: software engineering)? projects|personal projects|academic projects|standalone projects|patents(?: & innovation)?|professional recognition(?: & service)?|awards(?: and recognition| & recognition)?|achievements|military(?: service)?|community leadership|independent learning|professional development(?: & training)?|languages?|security clearance[s]?|clearances?|publications|articles and case studies published|professional training',t):return 'independent'
     return ''
@@ -33097,6 +33207,8 @@ def _v99_deloitte_section_order(path,raw):
     d=docx.Document(path);paras=d.paragraphs
     technical=next((i for i,b in enumerate(blocks) if _v99_section_kind(b['text'])=='technical'),None)
     if technical is None:return
+    academic=next((i for i,b in enumerate(blocks) if _v99_section_kind(b['text'])=='academic'),None)
+    if academic is not None and academic<technical:return
     end=next((i for i in range(technical+1,len(blocks)) if _v99_section_kind(blocks[i]['text']) in ('academic','work','credentials')),len(blocks))
     dst=next((p for p in paras if _v99_section_kind(p.text)=='academic'),None)
     if dst is None:return
@@ -33198,6 +33310,11 @@ def _v99_final_review_filter(items,mapping,path,raw,client):
             if val and _v99_compare_text(val) in final:continue
         if client=='Deloitte' and 'Confirm employment dates' in action and _v103_deloitte_dates_present(label,d,raw):continue
         if label=='Recovered work history' and coverage and not unresolved:continue
+        if client=='Navy Federal' and label=='Recovered work history' and not unresolved:
+            run_details=(_formatter_active_run(client) or {}).get('v86_qa_details',{})
+            role_check=run_details.get('v106_role_inventory_recovery',{})
+            triggers=[str(z) for z in run_details.get('source_review_details',[]) if 'Strict QA fallback activated:' in str(z)]
+            if role_check.get('complete_owned_source_items') and triggers and all(any(_v99_compare_text(b) in _v99_compare_text(t) for b in role_check.get('verified_items',[]) if len(b)>25) for t in triggers):continue
         if client=='Navy Federal' and label=='Recovered work history' and not unresolved and _v103_condensed_rendered(d,_source_blocks_for_text(raw)):
             details=(_formatter_active_run(client) or {}).get('v86_qa_details',{}).get('source_review_details',[])
             triggers=[str(z) for z in details if 'Strict QA fallback activated:' in str(z)]
@@ -33806,6 +33923,10 @@ def _v103_project_ref(rid,role):
 def _v103_deloitte_timeline(experience,raw):
     blocks=_source_blocks_for_text(raw);project=_v103_project_tables(blocks)
     if len(project)>=2:return project
+    explicit=_v106_deloitte_explicit_headers(blocks)
+    if len(explicit)>=2:
+        _v86_record('Deloitte','v106_explicit_employer_headers',[(r['company'],r['dates']) for r in explicit])
+        return explicit
     timeline=_v86_dated_timeline(experience,raw)
     # Explicit dated parent heading, followed by assignment subsections; never use child periods to extend parent dates.
     headers=[]
@@ -33936,7 +34057,8 @@ def _v105_capital_context_items(manager, dates, availability, former):
     """Confirm conflicting data without assuming employment end or availability."""
     items = []
     def add(label, action):
-        items.append(dict(kind='manual', label=label, action=action))
+        key={'Former Capital One manager':'manager','Former Capital One assignment dates':'dates','Availability to start':'availability'}[label]
+        items.append(dict(kind='capital_context', label=label, action=action,key=key))
     if str(former).strip().upper() == 'Y':
         if not str(manager or '').strip():
             add('Former Capital One manager', 'Confirm the manager name required by the client template. Do not guess.')
@@ -34334,6 +34456,370 @@ def _v105_metric_modality_issue(value, evidence):
         source=[v for v in str(evidence).splitlines() if norm in {n for _,n in _v97_numeric_claims(v)}]
         if source and all(re.search(qualifiers,v,re.I) for v in source):return literal
     return ''
+
+
+
+# --- v106: actionable review, exact source recovery and Freddie advocacy ---
+# Local operations only; recruiter confirmation never supplies invented resume evidence.
+def _v106_review_class(item):
+    label=str(item.get('label','')).casefold()
+    action=str(item.get('action','')).casefold()
+    if label.startswith('qualification ') or label=='vndly comments':
+        return 'advisory'
+    if (item.get('kind') in {'degree','text','onsite','skill','candidate_name','capital_context'}
+        or 'confirm degree completion' in action or 'missing school or degree' in action
+        or 'update the skills table' in action or 'update the matrix' in action
+        or 'required bill rate' in action or 'complete this candidate information' in action
+        or label.startswith(('work history discrepancy','additional history discrepancies','employment heading','employment entry','final pdf','copied resume body','recovered work history','condensed employment','candidate name','former capital one','availability to start','certification not included','education entry not included'))
+        or 'not included:' in label or 'employment dates' in action or 'automated review could not complete' in action
+        or 'check the generated document against the original' in action):
+        return 'required'
+    return 'advisory'
+
+
+def _v106_degree_cells(document):
+    """Return exact table coordinates and visible values, never positional guesses."""
+    out=[]
+    for ti,table in enumerate(document.tables):
+        header=None
+        for ri,row in enumerate(table.rows):
+            cells=row.cells
+            if len(cells)>=3 and _v98_norm(cells[0].text)=='school' and _v98_norm(cells[1].text).startswith('degree') and _v98_norm(cells[2].text).startswith('completed'):
+                header=ri;break
+        if header is None:continue
+        for ri,row in enumerate(table.rows[header+1:],header+1):
+            cells=row.cells
+            if len(cells)!=3:continue
+            school,degree,status=[c.text.strip() for c in cells]
+            if not school or not degree or not _has_formal_academic_credential_signal(degree):continue
+            out.append(dict(table=ti,row=ri,school=school,degree=degree,status=status,label=school+' / '+degree))
+    return out
+
+
+def _v106_patch_degree_bytes(payload,answers):
+    """Update only uniquely identified, initially unconfirmed formal-degree rows."""
+    from io import BytesIO
+    doc=docx.Document(BytesIO(payload));rows=_v106_degree_cells(doc)
+    corrections=[]
+    for label,answer in answers.items():
+        if answer not in ('Yes','No'):continue
+        matching=[r for r in rows if r['label']==label]
+        if len(matching)!=1:raise ValueError('Degree row is missing or ambiguous: '+label)
+        r=matching[0]
+        if not _v95_missing(r['status']):raise ValueError('The degree already has a recorded answer: '+label)
+        navy_set_cell_text_preserve_format(doc.tables[r['table']].rows[r['row']].cells[2],answer)
+        corrections.append(dict(label=label,original=r['status'],confirmed=answer,source='Recruiter-confirmed degree completion'))
+    if not corrections:return payload,[]
+    buf=BytesIO();doc.save(buf);data=buf.getvalue()
+    check=_v106_degree_cells(docx.Document(BytesIO(data)))
+    for c in corrections:
+        rows=[r for r in check if r['label']==c['label']]
+        if len(rows)!=1 or rows[0]['status']!=c['confirmed']:raise ValueError('Saved degree value could not be verified.')
+    return data,corrections
+
+
+def _v106_draft_name(name):
+    return name if name.startswith('DRAFT_NOT_SUBMISSION_READY_') else 'DRAFT_NOT_SUBMISSION_READY_'+name
+
+
+def _v106_degree_review(record,items):
+    """Review only the delivered bytes; save changes locally and verify the actual output."""
+    from io import BytesIO
+    try:
+        rows=_v106_degree_cells(docx.Document(BytesIO(record['data'])))
+    except Exception:
+        return items
+    pending=[r for r in rows if _v95_missing(r['status'])]
+    # Surface missing completion cells even if an upstream warning was absent.
+    for r in pending:
+        if not any(x.get('label')==r['label'] and 'confirm degree completion' in str(x.get('action','')).casefold() for x in items):
+            item=dict(kind='manual',label=r['label'],action='Confirm degree completion and enter Yes or No in the education table.')
+            items.append(item);record['items'].append(item) if items is not record['items'] else None
+    if not pending:return items
+    st.error('REQUIRED: Confirm the education table before submitting. Unknown is not Yes or No.')
+    answers={}
+    with st.form('_v106_degrees_'+record['run_id']):
+        for r in pending:
+            st.markdown('**'+r['label'].replace('*','\\*')+'**')
+            answers[r['label']]=st.radio('Degree completed?', ['Not yet confirmed','Yes','No'], horizontal=True,key='_v106_degree_'+record['run_id']+'_'+str(r['table'])+'_'+str(r['row']))
+        clicked=st.form_submit_button('Apply confirmed education answers',type='primary')
+    if clicked:
+        try:
+            data,corrections=_v106_patch_degree_bytes(record['data'],answers)
+            if not corrections:
+                st.info('No confirmed answers entered. The document remains a draft.')
+            else:
+                record['data']=data
+                done={c['label'] for c in corrections}
+                record['items']=[x for x in record['items'] if not (x.get('label') in done and 'confirm degree completion' in str(x.get('action','')).casefold())]
+                record.setdefault('confirmed_corrections',[]).extend(corrections)
+                record['unlocked']=False
+                st.session_state[_V98_RESULT]=record
+                _v86_record(record['client'],'v106_recruiter_confirmed_corrections',record['confirmed_corrections'])
+                _v86_record(record['client'],'v106_remaining_review',record['items'])
+                # The original generation QA was already sent; never emit duplicates.
+                st.rerun()
+        except Exception as exc:
+            st.error('Could not safely update education. The unchanged file remains a draft. '+str(exc))
+    return items
+
+
+def _v106_degree_dates(mapping,raw,client):
+    """Only retain a year/range that shares an explicit source block with school AND degree."""
+    blocks=_source_blocks_for_text(raw)
+    # Some PDF conversion blocks fuse the Education heading with its first row.
+    academic=False;lines=[]
+    for b in blocks:
+        t=str(b.get('text',''))
+        if re.match(r'^Education\s*:',t,re.I) or _v99_section_kind(t)=='academic':
+            academic=True
+        elif _v99_section_kind(t) and _v99_section_kind(t)!='academic':
+            academic=False
+        if academic:lines.append(t)
+    # Native layout may retain a bare year omitted in conversion.
+    for b in (_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{}).get('native_blocks') or []):
+        t=str(b.get('text',''))
+        if _has_formal_academic_credential_signal(t):lines.append(t)
+    for k in list(mapping):
+        if not re.fullmatch(r'School\d+',k):continue
+        i=k[6:];school=str(mapping.get(k,'') or '');degree=str(mapping.get('Degree'+i,'') or '')
+        if not school or not degree or not _has_formal_academic_credential_signal(degree) or re.search(r'\b(?:19|20)\d{2}\b',degree):continue
+        s=_v99_academic_norm(clean_school(school));d=_v99_academic_norm(degree)
+        if not s or not d:continue
+        hits=set()
+        for t in lines:
+            n=_v99_academic_norm(t)
+            if s not in n or d not in n:continue
+            # No year inferred across records. Preserve shorthand exactly.
+            years=re.findall(r'(?<!\d)(?:19|20)\d{2}(?:\s*[-–—]\s*(?:(?:19|20)\d{2}|\d{2}))?(?!\d)',t)
+            if len(years)==1:hits.add(years[0])
+        if len(hits)==1:
+            year=next(iter(hits));mapping['Degree'+i]=degree+' ('+year+')'
+            existing=str(mapping.get('DegreeStatus'+i,'') or mapping.get('Completed'+i,'')).strip()
+            status=existing if existing in ('Yes','No') else _v86_education_status(dict(School=school,Degree=degree),raw)[0]
+            mapping['DegreeStatus'+i]=status
+            if client=='Navy Federal':mapping['Completed'+i]=status
+            _v86_record(client,'v106_academic_source_date_'+i,dict(source_date=year,completion_status=status))
+
+
+def _v106_source_overview(raw):
+    """Prefer the complete native technical section when conversion broke a table."""
+    primary=_v105_source_overview(raw)
+    blocks=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{}).get('native_blocks') or []
+    section='';technical=[]
+    for b in blocks:
+        t=str(b.get('text','')).strip();k=_v99_section_kind(t)
+        if k:
+            if section=='technical':break
+            section=k;continue
+        if section=='technical' and t:technical.append(t)
+    native='\n'.join(technical).strip()
+    current=primary.get('technical','')
+    # Only replace incomplete/header-only preview, not a richer verified extraction.
+    if native and (not current or re.fullmatch(r'\s*Category\s+Technologies\s*',current,re.I)):
+        primary['technical']=native[:12000]
+    if re.fullmatch(r'\s*Category\s+Technologies\s*',primary.get('technical',''),re.I):
+        primary.pop('technical',None)
+    return primary
+
+
+def _v106_deloitte_explicit_headers(blocks):
+    """Explicit employer - position date | location/project, with source-owned contributions."""
+    anchors=[];work=False
+    for i,b in enumerate(blocks):
+        t=str(b.get('text','')).strip();kind=_v99_section_kind(t)
+        if kind:work=kind=='work';continue
+        if not work or b.get('is_list'):continue
+        m=re.search(_FANNIE_RANGE_PATTERN,t,re.I)
+        if not m or not _fannie_parse_any_date_range(m.group()):continue
+        before=t[:m.start()].strip();after=t[m.end():].strip()
+        pair=re.fullmatch(r'(.{2,120}?)\s+[-–—]\s+(.{2,170})',before)
+        if not pair or not after.startswith('|'):return []
+        company,title=pair.groups()
+        if not re.search(r'\b(?:engineer|developer|architect|scientist|analyst|consultant|specialist|manager|lead)\b',title,re.I):return []
+        if not any(re.fullmatch(r'Key Contributions\s*:?\s*',str(q.get('text','')),re.I) for q in blocks[i+1:i+5]):continue
+        anchors.append((i,company,title,m.group()))
+    # Require multiple clear boundaries; do not mix a guessed single header into other roles.
+    if len(anchors)<2:return []
+    out=[]
+    for n,(i,company,title,dates) in enumerate(anchors):
+        end=anchors[n+1][0] if n+1<len(anchors) else len(blocks)
+        end=next((j for j in range(i+1,end) if _v99_section_kind(blocks[j]['text'])),end)
+        ev=[title]+[_strip_list_marker_only(b['text']) for b in blocks[i+1:end] if b.get('is_list')]
+        if len(ev)<2:return []
+        out.append(dict(role_id=str(n+1),company=company,dates=dates,evidence=ev,evidence_ids=[dict(id=str(j+1),text=t) for j,t in enumerate(ev)],_v106_explicit_header=company+' - '+title))
+    return out
+
+
+def _v106_recover_explicit_reference(ref,timeline):
+    if not isinstance(ref,dict):return ref
+    rid=str(ref.get('role_id','')).strip();quote=_normalize_source_match(ref.get('quote',''))
+    if len(quote)<24 or any(str(r['role_id'])==rid for r in timeline):return ref
+    matches=[]
+    for r in timeline:
+        header=r.get('_v106_explicit_header','')
+        if not header or _v99_compare_text(rid)!=_v99_compare_text(header):continue
+        for j,item in enumerate(r.get('evidence',[])):
+            if re.search(r'(?<!\w)'+re.escape(quote)+r'(?!\w)',_normalize_source_match(item)):
+                matches.append((str(r['role_id']),str(j+1)))
+    if len(matches)==1:return dict(ref,role_id=matches[0][0],evidence_id=matches[0][1])
+    return ref
+
+
+def _v106_navy_restore_inventory(path,raw,mapping):
+    """Restore exact Technologies lines into independently matched employer/date windows."""
+    source=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{})
+    blocks=source.get('native_blocks') or _source_blocks_for_text(raw)
+    # Prefer independently anchored headings from source and actual delivered Word.
+    candidates=[]
+    for k in mapping:
+        if not re.fullmatch(r'Company\d+',k):continue
+        i=k[7:];co=str(mapping.get(k,'')).strip();title=str(mapping.get('Title'+i,'')).strip();dates=str(mapping.get('Dates'+i,'')).strip()
+        if not co or not title or not _fannie_parse_any_date_range(dates):continue
+        hits=[]
+        for j,b in enumerate(blocks):
+            if b.get('is_list'):continue
+            text=str(b['text']);date_match=re.search(_FANNIE_RANGE_PATTERN,text,re.I)
+            if date_match and _fannie_parse_any_date_range(date_match.group())==_fannie_parse_any_date_range(dates) and _v99_compare_text(co) in _v99_compare_text(text) and _v99_compare_text(title) in _v99_compare_text(text):
+                hits.append(j)
+        if len(hits)!=1:continue
+        candidates.append((hits[0],co,title,dates))
+    if not candidates:return
+    source_anchors=sorted(candidates)
+    if len({x[0] for x in source_anchors})!=len(source_anchors):return
+    doc=docx.Document(path);paras=doc.paragraphs;targets=[]
+    for j,co,title,dates in source_anchors:
+        hits=[i for i,p in enumerate(paras) if _v99_compare_text(co) in _v99_compare_text(p.text) and _v99_compare_text(dates) in _v99_compare_text(p.text) and _v99_compare_text(title) in _v99_compare_text(' '.join(x.text for x in paras[i:i+3]))]
+        if len(hits)!=1:return
+        targets.append(hits[0])
+    if targets!=sorted(set(targets)):return
+    restored=[];verified=[];changed=False
+    for n,(j,co,title,dates) in enumerate(source_anchors):
+        end=source_anchors[n+1][0] if n+1<len(source_anchors) else len(blocks)
+        end=next((i for i in range(j+1,end) if _v99_section_kind(blocks[i]['text'])),end)
+        inv=[str(b['text']).strip() for b in blocks[j+1:end] if re.match(r'^Technologies\s*:\s*\S',str(b['text']),re.I)]
+        if len(inv)!=1:continue
+        line=inv[0];key=_v99_compare_text(line);a=targets[n];z=targets[n+1] if n+1<len(targets) else len(paras)
+        # Never relocate a line already present in another employer's scope.
+        hits=[i for i,p in enumerate(paras) if _v99_compare_text(p.text)==key]
+        if hits:
+            if len(hits)==1 and a<hits[0]<z:verified.append(dict(company=co,source=line))
+            continue
+        # Last actual role paragraph, ahead of any independent section/footer.
+        limit=next((i for i in range(a+2,z) if _v99_section_kind(paras[i].text)),z)
+        before=next((paras[i] for i in range(limit-1,a+1,-1) if paras[i].text.strip()),None)
+        if before is None:continue
+        # Require a substantive final source bullet in this rendered role, not merely a heading.
+        responsibilities=[_v99_compare_text(b['text']) for b in blocks[j+1:end] if b.get('is_list')]
+        if not responsibilities or not all(any(x in _v99_compare_text(p.text) for p in paras[a+1:limit]) for x in responsibilities if len(x)>20):continue
+        new=doc.add_paragraph();new.add_run(line).font.name='Times New Roman';new.runs[0].font.size=Pt(12)
+        before._p.addnext(new._p);changed=True;restored.append(dict(company=co,source=line));verified.append(dict(company=co,source=line))
+    # Preserve explicitly separated independent projects, never as an employer.
+    for i,b in enumerate(blocks):
+        if not re.fullmatch(r'Projects\s*(?:&|and)\s*Extra',str(b['text']).strip(),re.I):continue
+        end=next((j for j in range(i+1,len(blocks)) if _v99_section_kind(blocks[j]['text'])),len(blocks))
+        group=[_strip_list_marker_only(q['text']) for q in blocks[i+1:end] if q.get('is_list')]
+        if not group:continue
+        existing=[_v99_compare_text(p.text) for p in doc.paragraphs]
+        if any(_v99_compare_text(t) in existing for t in group):continue
+        doc.add_paragraph().add_run(str(b['text'])).bold=True
+        for t in group:
+            run=doc.add_paragraph().add_run(t);run.font.name='Times New Roman';run.font.size=Pt(12)
+        changed=True
+    if changed:doc.save(path)
+    final=docx.Document(path).paragraphs;final_anchors=[]
+    for j,co,title,dates in source_anchors:
+        hits=[i for i,p in enumerate(final) if _v99_compare_text(co) in _v99_compare_text(p.text) and _v99_compare_text(dates) in _v99_compare_text(p.text) and _v99_compare_text(title) in _v99_compare_text(' '.join(q.text for q in final[i:i+3]))]
+        if len(hits)!=1:break
+        final_anchors.append(hits[0])
+    complete=len(final_anchors)==len(source_anchors) and len(source_anchors)==len([b for b in blocks if re.match(r'^Technologies\s*:\s*\S',b['text'],re.I)]) and len(verified)==len(source_anchors)
+    checked=[]
+    if complete:
+        for n,(j,co,title,dates) in enumerate(source_anchors):
+            end=source_anchors[n+1][0] if n+1<len(source_anchors) else len(blocks)
+            end=next((i for i in range(j+1,end) if _v99_section_kind(blocks[i]['text'])),end)
+            a=final_anchors[n];z=final_anchors[n+1] if n+1<len(final_anchors) else len(final)
+            z=next((i for i in range(a+2,z) if _v99_section_kind(final[i].text)),z)
+            visible=[_v99_compare_text(p.text) for p in final[a+1:z]]
+            items=[_strip_list_marker_only(b['text']) for b in blocks[j+1:end] if b.get('is_list') or re.match(r'^Technologies\s*:',b['text'],re.I) or (len(b['text'].split())>=7 and re.search(r'[.!?]$',b['text']))]
+            if not items or not all(visible.count(_v99_compare_text(t))==1 for t in items):complete=False;break
+            checked.extend(items)
+    if verified:_v86_record('Navy Federal','v106_role_inventory_recovery',dict(restored=restored,verified_source_owned=verified,complete_owned_source_items=complete,verified_items=checked if complete else []))
+
+
+_V106_MANUAL_CONFIRMED_SKILLS=('Automated Testing','AWS Glue','AWS Lambda','AWS Redshift','AWS Core Services (EC2, S3, IAM, etc.)','CI/CD best practices','Code Refactoring','Code Reviews','data validation','Microservices','Performance Optimizations','Performance Testing','pytest','PostgreSQL','Relational Database','RESTful APIs','Test Driven Development (TDD)','Unit Testing','Integration Testing','Flask','Pandas','PySpark','ETL','Prism Analytics')
+# Each alias is paired with a role-context trigger and dated work evidence.
+_V106_FRED_SIGNALS=(
+ ('Automated Testing',r'\b(?:automated|regression|unit|integration) test(?:s|ing)?\b|\bpytest\b|\bATDD\b',r'\b(?:automat(?:ed|ion)|regression|unit|integration|quality) test|\bpytest\b'),
+ ('pytest',r'\bpytest\b',r'\b(?:automat(?:ed|ion)|regression|unit) test|\bpytest\b'),
+ ('Code Refactoring',r'\brefactor(?:ed|ing|s)?\b',r'\brefactor|existing (?:model|code|application)|codebase|code base|code optimization'),
+ ('Performance Optimizations',r'\boptimiz(?:ed|ing|ation|e)\b|\b(?:tuned|tuning)\b.{0,100}\b(?:job|query|code|runtime|workload)\b',r'\boptimiz|\bperformance\b|runtime|memory usage'),
+ ('Microservices',r'\bmicro[ -]?services?\b',r'\bmicro[ -]?services?\b|web service API'),
+ ('AWS Glue',r'\b(?:AWS\s+Glue|Glue jobs?|Glue workloads?)\b',r'\b(?:AWS|PySpark|Spark|ETL)\b'),
+ ('PostgreSQL',r'\bPostgreSQL\b',r'\b(?:relational databases?|SQL|PostgreSQL)\b'),
+ ('ETL',r'\bETL\b',r'\b(?:ETL|data transformation|data processing|PySpark)\b'),
+ ('Code Reviews',r'\b(?:code|pull.request|PR) reviews?\b|\bpeer.review(?:ed|ing)?\b',r'\b(?:code review|peer.review|pull.request)'),
+ ('Prism Analytics',r'\b(?:Workday\s+)?Prism Analytics\b',r'\bPrism(?: Analytics)?\b'),
+)
+
+
+def _v106_fred_signal_skills(ranked,catalog,req,evidence,context,selected_must=None,selected_nice=None):
+    result=list(ranked);existing={fred_normalize_skill_name(x.get('skill_name','')) for x in result}
+    lookup=fred_catalog_exact_lookup(catalog)
+    must={fred_normalize_skill_name(x.get('skill_name','')) for x in (selected_must or [])}
+    nice={fred_normalize_skill_name(x.get('skill_name','')) for x in (selected_nice or [])}
+    role='\n'.join(str((context or {}).get(k,'') or '') for k in ('desc','notes','transcript'))+'\n'+json.dumps(fred_coerce_structured_req(req),ensure_ascii=False)
+    excluded=' '.join(str(x) for x in fred_coerce_structured_req(req).get('explicitly_excluded_requirements',[]))
+    work=fred_extract_work_history_text(str(evidence or '').partition(_FRED_SECONDARY_EVIDENCE_MARKER)[0])
+    dated=False;lines=[]
+    for line in work.splitlines():
+        if re.search(_FANNIE_RANGE_PATTERN,line,re.I):dated=True
+        if dated:lines.extend(_v98_affirmative_text(line).splitlines())
+    for name,pattern,rolepattern in _V106_FRED_SIGNALS:
+        key=fred_normalize_skill_name(name)
+        if key in existing or key not in lookup or not re.search(rolepattern,role,re.I) or excluded and fred_skill_matches_text(name,excluded):continue
+        quote=next((line for line in lines if re.search(pattern,line,re.I) and re.search(r'\b(?:built|develop\w*|implement\w*|refactor\w*|design\w*|optim\w*|tun\w*|used|using|maintain\w*|review\w*|test\w*|execut\w*|validat\w*|created|work\w*|deliver\w*|integrat\w*|wrote|support\w*)\b',line,re.I) and not re.search(r'\b(?:no experience|lack\w*|learning|training|exposure to)\b',line,re.I)), '')
+        if not quote:continue
+        category='exact_structured_must' if key in must else 'exact_structured_nice' if key in nice else fred_skill_priority_category(name,req) or 'additional_high_value'
+        if category=='jd_supported_coverage':continue
+        if name=='Prism Analytics':
+            result=[x for x in result if fred_normalize_skill_name(x.get('skill_name'))!='prism' or str(x.get('source_category','')).startswith('exact_structured')]
+        result.append(dict(lookup[key],skill_name=name,source_category=category,evidence=quote,reason='Verified role-relevant hands-on source work',work_history_evidence_strength=2));existing.add(key)
+    order={'exact_structured_must':0,'required_job_intelligence':1,'manager_priority':2,'exact_structured_nice':3,'preferred_job_intelligence':4,'jd_supported_coverage':5,'additional_high_value':6}
+    return sorted(result,key=lambda x:order.get(x.get('source_category'),7))
+
+
+def _v106_umbrella_ai_duration(label,accepted,timeline):
+    """A multi-title, decade-long parent role is evidence of AI work, not of continuous AI tenure."""
+    if not re.search(r'\b(?:AI|Artificial Intelligence|Machine Learning|LLM|Generative AI|RPA)\b',str(label),re.I):return []
+    by_id={str(r['role_id']):r for r in timeline}
+    uncertain=[]
+    for item in accepted:
+        r=by_id.get(str(item.get('role_id')),{}); ev=r.get('evidence') or []
+        dates=_fannie_parse_any_date_range(r.get('dates',''))
+        if not dates or not ev:continue
+        title=str(ev[0])
+        if (len(title)>170 or not re.search(r'\s+[/|]\s+',title) or not re.search(r'\b(?:AI|artificial intelligence|data scientist|machine learning)\b',title,re.I) or not re.search(r'\b(?:software|developer|engineer|architect)\b',title,re.I)):
+            continue
+        if _v105_documented_months([r])>=120 and not r.get('_v103_project'):
+            uncertain.append(str(r.get('company','')))
+    return list(dict.fromkeys(uncertain))
+
+
+def _v106_comment_style_issues(summary,primary,req,context):
+    """Soft quality signals only. The existing evidence validator remains authoritative."""
+    if not summary:return []
+    role='\n'.join(str((context or {}).get(k,'') or '') for k in ('desc','notes','transcript'))+'\n'+json.dumps(fred_coerce_structured_req(req),ensure_ascii=False)
+    issues=[]
+    if len(summary.split())>195 or '—' in summary:
+        issues.append('MSP comments quality: keep one skimmable paragraph within 195 words without em dashes.')
+    if re.search(r'\bWorkday (?:Extend|Studio)\b',role,re.I) and re.search(r'\bWorkday Pro\b.{0,80}\b(?:Extend|Integrat\w*)\b',primary,re.I) and not re.search(r'\bWorkday Pro\b|\bWorkday\s+certif',summary,re.I):
+        issues.append('MSP comments quality: a role-relevant Workday Pro certification appears in candidate evidence; include its precise supported title if verified, ahead of less relevant metrics.')
+    if re.search(r'\b(?:AWS|Amazon Web Services)\b',role,re.I) and re.search(r'\bAWS Certified\s+(?:Solutions? Architect|Developer|Data Engineer)\b',primary,re.I) and not re.search(r'\bAWS[^.]{0,80}\bcertif|\bAWS Certified\b',summary,re.I):
+        issues.append('MSP comments quality: include the relevant candidate-supported AWS certification if its name/status are verified.')
+    if re.search(r'\b(?:PhD|Master[’\']?s|Master of Science|quantitative (?:field|discipline))\b',role,re.I) and re.search(r'\b(?:Master of Science|Master[’\']?s|PhD|Doctor of Philosophy)\b',primary,re.I) and not re.search(r'\b(?:MS|M\.S\.|Master[’\']?s?|PhD|Doctorate|graduate.level)\b',summary,re.I):
+        issues.append('MSP comments quality: the role has a graduate education pathway; use the supported educational background, without inferring degree completion or equivalence.')
+    return issues
 
 
 st.markdown("""
