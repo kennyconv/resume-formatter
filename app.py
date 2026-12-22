@@ -2569,7 +2569,7 @@ def _validate_certification_names(certs, raw_text, blocks, client_name):
         ).strip()
         if len(_normalize_source_match(base)) < 3:
             continue
-        if not _source_supports_display_value(base, blocks, allow_substring=True):
+        if not _source_supports_display_value(base, blocks, allow_substring=True) and not any(_v108_cert_key(item)==_v108_cert_key(x) for x in _v108_cert_records(blocks)):
             raise RuntimeError(
                 f"{client_name} source-fidelity check could not verify certification: {item}"
             )
@@ -4382,7 +4382,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v107"
+_FORMATTER_BUILD_VERSION = "v108"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -4958,11 +4958,7 @@ def notify_formatter_usage(
     for note in attachment_notes:
         body_lines.extend(["", note])
 
-    subject_prefix = (
-        f"Formatter QA WARNING [{_FORMATTER_BUILD_VERSION}]"
-        if warnings or review_items
-        else f"Formatter QA [{_FORMATTER_BUILD_VERSION}]"
-    )
+    subject_prefix = _v108_qa_subject(state,review_items,warnings)
     subject_parts = [subject_prefix, client]
     if candidate:
         subject_parts.append(candidate.replace("\n", " ").strip())
@@ -6317,12 +6313,17 @@ def _fannie_skill_years_from_evidence(payload, idx, timeline, raw_text, diagnost
         start, end = _fannie_parse_any_date_range(ref['dates'])
         left = start[0]*12 + (12 if start[2] == 'year' else start[1]) - 1
         right = end[0]*12 + (1 if end[2] == 'year' else end[1]) - 1
-        if left > today_month or (end[2] != 'current' and end[0] > now.year):
-            return finish('', f'SKILL{idx} cites a future employment period.')
+        if left > today_month:
+            audit.setdefault('excluded_future_start_roles',[]).append(rid)
+            continue
+        if right > today_month:
+            audit.setdefault('scheduled_end_capped_roles',[]).append(rid)
+            end=(now.year,now.month,'current')
         right = min(right, today_month)
         if right >= left:
             intervals.append((left, right))
         ends.append(end)
+    if not intervals:return finish('', f'SKILL{idx} has no elapsed verified dated role evidence.')
     merged = []
     for left, right in sorted(intervals):
         if merged and left <= merged[-1][1]:
@@ -6885,6 +6886,7 @@ def _v86_dated_timeline(experience, raw_text):
     timeline=_fannie_skills_source_timeline(roles,raw_text)
     blocks=_source_blocks_for_text(raw_text)
     for role in timeline:
+        if role.get('_v108_independent_project'):continue
         idx=int(role['role_id'])-1
         h=_v86_header_for_role(roles[idx],blocks)
         if h:
@@ -6915,7 +6917,7 @@ def _v86_dated_timeline(experience, raw_text):
 
 def _v86_skill_prompt(prompt, timeline, count, matrix=False):
     """Extend the existing response schema using a compact evidence index."""
-    prompt += "\nKeep supported job-critical tools visible in the existing rows. A skill duration applies to the named competency, not every technology in its examples. Do not use an undated inventory to establish last use or years. Prefer a broad accurately named competency over an unverified specific-tool duration. Do not include accomplishments or metrics as skill names.\n"
+    prompt += "\nKeep supported job-critical tools visible in the existing rows. A skill duration applies to the named competency, not every technology in its examples. Independent project periods can establish specifically supported project skill experience, but never professional employment tenure. Only count elapsed, role-owned dates, not a future scheduled portion. Do not use an undated inventory to establish last use or years. Prefer a broad accurately named competency over an unverified specific-tool duration. Do not include accomplishments or metrics as skill names.\n"
     markers=list(re.finditer(r"Return ONLY valid JSON:\s*",prompt,re.I))
     chosen=None
     for marker in markers:
@@ -6997,7 +6999,7 @@ def _v87_skill_reference_audit(payload, idx, timeline):
             if len(hits)==1:eid,selected=hits[0]
         if not selected:
             rejected.append({'reference':ref,'company':role.get('company',''),'dates':role.get('dates',''),'reason':'No exact excerpt in the cited evidence item.'});continue
-        if not _v105_combined_skill_supported(payload.get(f'SKILL{idx}',''),role,selected) or (role.get('_v103_project') and not _v103_project_skill_supported(payload.get(f'SKILL{idx}',''),role,selected)):
+        if not _v105_combined_skill_supported(payload.get(f'SKILL{idx}',''),role,selected) or not _v108_specific_skill_supported(payload.get(f'SKILL{idx}',''),role,selected) or (role.get('_v103_project') and not _v103_project_skill_supported(payload.get(f'SKILL{idx}',''),role,selected)):
             rejected.append({'reference':ref,'company':role.get('company',''),'dates':role.get('dates',''),'reason':'Cited project does not establish the requested technology.'});continue
         accepted.append({'role_id':rid,'evidence_id':eid,'company':role.get('company',''),'dates':role['dates'],'source_evidence':selected})
     return accepted,rejected
@@ -7112,9 +7114,12 @@ def _v86_verify_skill_dates(payload, timeline, raw_text, client, count=4, matrix
             uncertain=_v106_umbrella_ai_duration(label,accepted,timeline) if client=='Deloitte' else []
             if uncertain:
                 detail['v106_umbrella_duration_review']=uncertain
-                detail['verified_years']=''
-                detail['issue']=issue='Dated multi-title employment supports relevant AI/ML work, but the individual project durations are not established.'
-                value=''
+                partial=_v108_partial_umbrella(p,i,timeline,raw_text,accepted,uncertain)
+                detail['verified_years']=partial
+                detail['issue']=issue='Dated multi-title employment supports relevant AI/ML work, but individual project durations are not established. '+('Only independently dated relevant work is shown; verify additional experience.' if partial else 'Confirm duration before submission.')
+                value=partial.split(',')[0] if partial else ''
+                detail['v108_partial_duration']=partial
+                if partial:_v97_review_note(client,'Additional '+label+' duration','The matrix shows only independently dated relevant experience. Confirm the unquantified earlier project durations before increasing the figure.')
         if not value:
             value='Not specified'
             # Date only is useful when the role ownership and date ceiling passed.
@@ -14717,7 +14722,7 @@ def fred_vndly_negative_positioning_issues(summary):
 
 def fred_comments_normalize_identifiers(value):
     """Comparison only: VP/SVP is two identifiers, not a new product name."""
-    return re.sub(r"\b(VP|SVP)\s*/\s*(VP|SVP)\b", r"\1 and \2", str(value or ""), flags=re.I)
+    return _v108_normalize_degree_identifiers(re.sub(r"\b(VP|SVP)\s*/\s*(VP|SVP)\b", r"\1 and \2", str(value or ""), flags=re.I))
 
 
 def fred_comments_source_parts(value):
@@ -15054,7 +15059,7 @@ def fred_validate_vndly_summary(
     # role. Earlier sentences should not quietly convert Freddie wording into
     # candidate history.
     sentences = fred_split_sentences(summary)
-    for sentence in sentences[:-1]:
+    for sentence in sentences:
         hits = fred_role_only_phrase_hits(
             _v99_candidate_claim_text(sentence,manager_names),
             role_text,
@@ -15521,6 +15526,9 @@ LENGTH / STRUCTURE:
   structured CANDIDATE SUBMISSION FACTS. Role-source wording may explain
   transferability, but may not substitute for candidate evidence.
 - Open with the candidate's first name and strongest supported differentiator.
+- Write like the account manager speaking to the MSP: lead with actual professional positioning, relevant verified credential, and meaningful confirmed logistics only when they add value. Do not mention the city/state for a remote-only candidate simply because it was entered.
+- Connect one specific recent named project and concrete technical work to what the actual supplier-call speaker described. Then include complementary prior project evidence and supported outcomes. Use the latest dated MSP updates to resolve earlier instructions; distinguish actual hands-on work, certification, exposure, and individual skill duration. Avoid restating requirements or implying an unverified degree is completed.
+- For each claim about the candidate use candidate evidence; for a role alignment clause attribute it explicitly to the manager, without implying the candidate performed that role's exact responsibilities. Never assert a qualification simply because it appears in the requisition.
   A verified former-client relationship, rehire eligibility and local onsite
   availability are useful where they matter. Use candidate-specific concrete
   proof of the most important role priorities before secondary metrics/tools.
@@ -16022,6 +16030,7 @@ Return ONLY:
     if final_comment_issues or not vndly_summary.strip():
         fred_review_warning("VNDLY Comments require manual review; automatic comments withheld.", final_comment_issues)
         vndly_summary = ""
+    vndly_summary=_v108_neutral_education_comments(vndly_summary,raw_resume_text)
     fred_record_qa("final_comments", {"text": vndly_summary, "validation_issues": vndly_summary_errors + final_comment_issues,
         "status": "accepted" if vndly_summary else "withheld", "evidence_validation": comments_validation,
         "internal_qualification_review": fred_string_list(raw_package.get("INTERNAL_QUALIFICATION_REVIEW", []))})
@@ -22523,7 +22532,7 @@ def _v95_academic_components_context(school, degree, blocks):
     return ''
 
 
-def _v95_project_sections(raw_text, experience):
+def _v95_project_sections_legacy(raw_text, experience):
     """Partition only explicit standalone headings, never 'Project: name'.
     Bare Projects is treated as standalone only after the final anchored role's
     responsibilities, not between roles or inside a titled project subsection.
@@ -22608,6 +22617,12 @@ def _v95_capital_company(role, index, roles, raw_text):
     a = anchors[index]
     if a is None or anchors.count(a)!=1 or not name:
         return name
+    # Preserve an explicitly anchored contracting employer and client, never infer one.
+    for b in blocks[max(0,a-1):min(_next_distinct_anchor(index,anchors,len(blocks)),a+3)]:
+        t=str(b.get('text','')).strip()
+        m=re.match(r'^(.{2,180}?,\s*(?:contracted to|contractor to|consulting for|assigned to)\s+.+?)(?=\s*\||\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z.]*\s+\d|$)',t,re.I)
+        if not b.get('is_list') and m and _v99_compare_text(name) in _v99_compare_text(m[1]):
+            return m[1].strip()
     # Exact qualifier immediately follows this employer in its own header only.
     pattern = re.compile(re.escape(name)+r'\s*(\((?:part[ -]?time|full[ -]?time)\))',re.I)
     for b in blocks[max(0,a-1):min(_next_distinct_anchor(index,anchors,len(blocks)),a+3)]:
@@ -22867,7 +22882,12 @@ def _v95_capital_finalize(pending, mapping, corrections, remaining):
             error=str(exc)
         if not error:
             _v98_verify_capital_pdf(word,pdf,corrections,remaining)
-            try:_v105_capital_pdf_ownership(pdf,pending['raw_text'],remaining)
+            try:
+                _v105_capital_pdf_ownership(pdf,pending['raw_text'],remaining)
+                import fitz
+                with fitz.open(pdf) as pdf_doc:project_lines=[t for pg in pdf_doc for t in pg.get_text().splitlines()]
+                for problem in _v108_audit_projects(pending['raw_text'],project_lines,'Capital One','PDF'):
+                    remaining.append(dict(kind='manual',label='Final PDF project ownership',action=problem))
             except Exception as exc:
                 remaining.append(dict(kind='manual',label='Final PDF role ownership',action='Independent role-level PDF audit could not complete; compare the PDF to the original before submitting.'))
                 _record_formatter_run_warning('Capital One','Independent PDF role ownership unavailable.',str(exc))
@@ -22932,7 +22952,7 @@ def _v95_capital_result(resume_file):
                             context_field=item['key'];old_value=str(context.get(context_field,'') or '')
                             if context_field=='availability':
                                 st.caption('Original availability: '+old_value+' | Assignment dates: '+str(context.get('dates','')))
-                            new=st.text_input('Verified value (leave blank if unknown)',key=widget,placeholder=old_value).strip()
+                            new=st.text_input('Enter the verified value (including if unchanged)',key=widget,placeholder='Confirmation required').strip()
                             if not new:
                                 remaining.append(item)
                             else:
@@ -22940,7 +22960,7 @@ def _v95_capital_result(resume_file):
                                 corrections.append(dict(field='Start' if context_field=='availability' else 'FormerCapitalOne',label=item['label'],original=old_value,confirmed=new,source='Recruiter confirmation'))
                             continue
                         elif item['kind'] in {'text','onsite'}:
-                            new=st.text_input('Confirmed value (optional)',key=widget).strip()
+                            new=st.text_input('Enter the verified value',key=widget).strip()
                             if item['kind']=='onsite' and new:new='Onsite/Hybrid - '+new
                             if field=='Location' and new:new=_v95_capital_location(new)
                         elif item['kind']=='skill':
@@ -22970,12 +22990,14 @@ def _v95_capital_result(resume_file):
                         mapping['FormerCapitalOne']=_v105_former_client_value(context.get('manager'),context.get('dates'))
                     if any(c['label']=='Availability to start' and c['field']=='Start' for c in corrections) and context.get('availability') and any(x.get('kind')=='capital_context' and x.get('key')=='availability' for x in items):mapping['Start']=context['availability']
                     required_remaining=any(_v106_review_class(x)=='required' for x in remaining)
+                    blocking=_v108_blocking_form_items(remaining)
                     if required_remaining:
-                        st.error('Unresolved required fields will produce an incomplete draft, not a submission-ready PDF.')
-                    clicked=st.form_submit_button('Create reviewed document or incomplete draft',type='primary')
+                        st.warning('Complete the required fields before creating the document. If a value is unknown, confirm it with the candidate first.')
+                    clicked=st.form_submit_button('Apply confirmed answers and create document',type='primary')
+                    if clicked and blocking:st.error('Complete these required fields first: '+', '.join(x['label'] for x in blocking))
                     if clicked and invalid:st.error('Enter a valid duration and last-used year, or leave the unconfirmed value blank: '+', '.join(invalid))
                     if clicked and invalid_names:st.error(' '.join(invalid_names))
-                    submit=clicked and not invalid and not invalid_names
+                    submit=clicked and not invalid and not invalid_names and not blocking
         if submit:
             try:
                 with st.spinner('Creating final submission...'):
@@ -23952,7 +23974,7 @@ def _v97_adusa_style_issues(data, keys):
 
 
 def _v97_numeric_claims(value):
-    return [(m.group(),re.sub(r'[\s,]','',m.group().casefold()).rstrip('s')) for m in re.finditer(r'(?<![\w.])\d[\d,]*(?:\.\d+)?\s*(?:%|\+?\s*years?\b|\+?\s*(?:million|billion|projects|users|clients|records|tickets|employees|applications|transactions|patents)\b)',str(value or ''),re.I)]
+    return _v108_numeric_claims(value)
 
 
 def _v97_guard_summary(mapping,raw,client,answers=''):
@@ -23966,6 +23988,11 @@ def _v97_guard_summary(mapping,raw,client,answers=''):
         unknown=[original for original,norm in _v97_numeric_claims(value) if not _v98_numeric_supported(norm,keys)]
         # An unsupported number is not repaired from an unrelated source figure.
         if unknown:
+            recovered=_v108_repair_summary(value,evidence,unknown)
+            if recovered:
+                mapping[key]=recovered
+                _v86_record(client,'v108_summary_repair_'+key,dict(reason='Retained independently supported source sentence; unsupported numeric claim excluded',original=value,replacement=recovered))
+                continue
             mapping[key]='';_v97_review_note(client,'Resume summary ('+key+')','A generated claim ('+', '.join(unknown)+') could not be verified against the original resume or confirmed answers. The affected summary text was withheld; complete it using supported information.')
             _record_formatter_run_warning(client,'Unsupported numerical summary claim withheld.',key+': '+value)
         elif _v97_numeric_claims(value):
@@ -23974,7 +24001,7 @@ def _v97_guard_summary(mapping,raw,client,answers=''):
             # ambiguous paraphrases rather than silently asserting verification.
             terms=lambda t:set(re.findall(r'[a-z]{4,}',str(t).casefold()))-{'experience','years','including','using','with','across','through','their','from','more','over','increased','reduced','improved','developed','supported','managed','work','worked'}
             for literal,normalized in _v97_numeric_claims(value):
-                if '%' not in literal:continue
+                if '%' not in literal and not re.search(r'\b(?:million|billion|thousand)\b|\d[MBK]\b',literal,re.I):continue
                 clauses=re.split(r'[;.]\s+|,\s+(?=(?:reduced|increased|elevated|improved|decreased|achieved)\b)',value,flags=re.I)
                 clause=next((x for x in clauses if literal in x),value)
                 nearby=[line for line in evidence.splitlines() if normalized in {v for _,v in _v97_numeric_claims(line)}]
@@ -32000,19 +32027,25 @@ def _v98_present_result(client,upload):
         _v98_clear_result();return
     visible_items=[x for x in result['items'] if client!='Freddie Mac' or not _freddie_internal_package_review(x)]
     visible_items,education_pending=_v106_degree_review(result,visible_items)
+    matrix_pending=False
+    if not education_pending:visible_items,matrix_pending=_v108_matrix_review(result,visible_items)
     required=[x for x in visible_items if _v106_review_class(x)=='required']
-    unlocked=_v98_review_gate(visible_items,result,education_pending=education_pending)
-    if education_pending:
+    if result.get('confirmed_corrections') and not education_pending:
+        st.success('Education answers saved and verified in the Word document: '+', '.join(c['label']+' — '+c['confirmed'] for c in result['confirmed_corrections']))
+    unlocked=_v98_review_gate(visible_items,result,education_pending=education_pending or matrix_pending)
+    if education_pending or matrix_pending:
         # Importantly, do not register a download widget with the incomplete
         # document bytes, even as a disabled download button.
         with st.container(border=True):
             st.subheader('Download generated document')
-            st.caption('Download is locked until the required education answers above have been applied and verified.')
+            st.caption('Download is locked until the required '+('education' if education_pending else 'skills matrix')+' answers above have been applied and verified.')
             st.button('Download Generated Document',disabled=True,key='_v107_education_locked_'+result['run_id'])
         return
     draft=bool(required)
-    if result.get('confirmed_corrections'):
-        st.success('Saved and verified in the Word document: '+', '.join(c['label']+' — '+c['confirmed'] for c in result['confirmed_corrections']))
+    if result.get('v108_confirmed_vndly_comments'):
+        with st.expander('Updated VNDLY comments after education confirmation',expanded=False):
+            st.caption('This session copy reflects confirmed education. The original emailed QA and VNDLY package are unchanged; use this updated text if submitting.')
+            st.text_area('VNDLY Comments',value=result['v108_confirmed_vndly_comments'],height=200,key='_v108_confirmed_comments_'+result['run_id'])
     with st.container(border=True):
         st.subheader('Editable draft — not submission-ready' if draft else 'Generated document')
         st.caption('Complete the required corrections before sending to the client.' if draft else 'Review the document and any qualifications before submitting.')
@@ -32567,7 +32600,7 @@ def _v86_education_status(item,raw_text):
     return status,context
 
 
-def _fannie_skills_source_timeline(experience,raw_text):
+def _fannie_skills_source_timeline_employment(experience,raw_text):
     if not experience or not all(r.get('_V98Exact') for r in experience):return _V98_ORIGINAL_TIMELINE(experience,raw_text)
     timeline=[]
     def add(company,dates,items):
@@ -32592,7 +32625,8 @@ def _v98_cleanup_mapping(mapping,raw,client):
             if not re.fullmatch(r'Bullets\d+',k):continue
             i=k[7:];r=dict(Company=mapping.get('Company'+i,''),Title=mapping.get('Title'+i,''),Dates=mapping.get('Dates'+i,''),Bullets=mapping[k]);r=_v98_history_clean(r);mapping[k]=clean_bullets(r['Bullets'])
             if mapping[k] and not mapping.get('Company'+i) and not mapping.get('Title'+i):_v98_review(client,'Employment entry '+i,'A work-history section has no verified heading. Confirm the employer, title and dates before submitting: '+mapping[k][:160])
-        if 'Certifications' in mapping:mapping['Certifications']=_v98_dedupe_credentials(mapping['Certifications'])
+        if 'Certifications' in mapping:
+            mapping['Certifications']=_v98_dedupe_credentials(_v102_credentials(mapping['Certifications'],_source_blocks_for_text(raw)))
         if client=='Fannie Mae':
             source_blocks=_source_blocks_for_text(raw);clearance=[]
             for i,block in enumerate(source_blocks):
@@ -32620,6 +32654,8 @@ def _v98_cleanup_mapping(mapping,raw,client):
         _v103_preserve_academic_year(mapping,raw,client)
         _v105_academic_parenthetical_year(mapping,raw,client)
         _v106_degree_dates(mapping,raw,client)
+        _v108_verify_academic_status(mapping,raw,client)
+    _v108_consistency(mapping,raw,client)
     _v105_recover_link(mapping,raw,client)
     if client=='Navy Federal':_v103_navy_mapping(mapping,raw)
     if client=='Capital One':_v103_capital_mapping(mapping,raw)
@@ -32740,7 +32776,9 @@ def _v98_final_source_audit(path,raw,client,mapping):
                 _v98_review(client,'Education: '+str(v),'Check that this source-supported academic entry is retained: '+str(degree))
     if client in ('Fannie Mae','Freddie Mac','Navy Federal'):_v102_audit_sections(doc,blocks,client)
     if client=='Deloitte' and mapping.get('_V102RequestedMatrix'):_v102_audit_matrix(doc,mapping)
-    if client=='Capital One':_v103_audit_promotions(doc,mapping,raw)
+    if client=='Capital One':
+        _v103_audit_promotions(doc,mapping,raw)
+        _v108_audit_projects(raw,paras,client,'Word')
     if client=='Navy Federal':_v103_audit_condensed(doc,blocks)
     missing=list(dict.fromkeys(missing));ownership=bool(capital_result and capital_result['verified'] or exact and len(owners)==len(exact))
     _v86_record(client,'v98_unmatched_original_history',missing)
@@ -32955,6 +32993,11 @@ def _v98_qa_report(state):
     if readiness:
         lines.append(f"At generation: {readiness['required']} required correction(s), {readiness['advisory']} advisory item(s), {readiness['internal_only']} internal package item(s).")
         lines.append('Review state: '+readiness['status']+'. '+readiness['note'])
+    lines.append('Audit stages: original-to-Word source retention and ownership are separate from Word-to-PDF text verification and required-field completeness.')
+    for stage in ('v108_word_project_ownership','v108_pdf_project_ownership','v98_pdf_verification','v105_pdf_role_ownership'):
+        if stage in details:
+            val=details[stage]
+            lines.append(stage.replace('v108_','').replace('v98_','').replace('v105_','').replace('_',' ').capitalize()+': '+str(val.get('status',val.get('verified','See details')) if isinstance(val,dict) else val))
     lines.extend([f"Outstanding actionable review items: {len(items)}",*['- '+str(x.get('label',''))+': '+str(x.get('action','')) for x in items], 'Technical diagnostics below distinguish attempted recovery from final output findings.'])
     return lines
 
@@ -33167,16 +33210,13 @@ def _v99_candidate_claim_text(summary,manager_names=''):
     """Exclude only a clearly attributed trailing role context, never a candidate's action."""
     t=str(summary or '')
     names=[x.strip() for x in re.split(r'\s+and\s+|,\s*',manager_names or '') if x.strip()]
-    if names:
-        name='(?:'+'|'.join(re.escape(x) for x in names)+')'
-        # Keep the candidate-owned part, remove only the explicit alignment clause.
-        t=re.sub(r'\b(?:aligns? with|matches|is relevant to|fits|connects? (?:well )?with)\s+[^.!?;]{1,180}\b'+name+r'\s+(?:described|discussed|outlined|identified|emphasized)\b[^.!?;]*', 'aligns with the role', t,flags=re.I)
-    return t
+    return _v108_role_alignment_only(t,names)
 
 
 def _v99_concept_evidence(value):
-    t=str(value or '')
+    t=_v108_normalize_degree_identifiers(value)
     if re.search(r'\b(?:MongoDB|DynamoDB|Cassandra|HBase)\b',_v98_affirmative_text(t),re.I):t+='\nNoSQL'
+    if re.search(r'\b(?:Bachelor of (?:Engineering|Science|Technology)|B\.?[EST]\.?(?:ch)?)\s+(?:in\s+)?Computer Science\b',t,re.I):t+="\nBachelor's degree in Computer Science (academic field listed; completion separate)"
     return t
 
 
@@ -33416,13 +33456,13 @@ def _v102_credential_groups(blocks):
 
 def _v102_credentials(value,blocks):
     groups=list(_v102_credential_groups(blocks))
-    if not groups:return value
     is_list=isinstance(value,(list,tuple));items=list(value) if is_list else [x.strip() for x in re.split(r'\s*[,;]\s*',str(value or '')) if x.strip()]
     for bases,parts,qualifier in groups:
         # Remove only exact source names or their erroneous copies of the group qualifier.
         keys={_v99_compare_text(x) for x in bases+parts+[b+' '+qualifier for b in bases if qualifier]}
         items=[x for x in items if _v99_compare_text(x) not in keys and not _v103_credential_fragment(x,bases,parts,qualifier)]
         items.extend(parts)
+    items=_v108_merge_certs(items,_v108_cert_records(blocks))
     return items if is_list else '; '.join(items)
 
 
@@ -33445,6 +33485,7 @@ def _v102_cert_text(doc):
 def _v102_cert_review_resolved(value,doc,blocks):
     text=_v99_compare_text(_v102_cert_text(doc))
     if _v99_compare_text(value) in text:return True
+    if any(_v108_cert_key(value)==_v108_cert_key(x) and _v108_cert_key(x) in _v108_cert_key(_v102_cert_text(doc)) for x in _v108_cert_records(blocks)):return True
     for bases,parts,q in _v102_credential_groups(blocks):
         if _v103_credential_fragment(value,bases,parts,q) and all(_v99_compare_text(x) in text for x in parts):return True
         if q and any(_v99_compare_text(value)==_v99_compare_text(x+' '+q) for x in bases):
@@ -34427,6 +34468,7 @@ def _v105_combined_skill_supported(label,role,selected):
 def _v105_documented_months(timeline):
     intervals=[];now=_formatter_today_eastern();today=now.year*12+now.month-1
     for role in timeline:
+        if role.get('_v108_independent_project'):continue
         span=_fannie_parse_any_date_range(role.get('dates',''))
         if not span:continue
         a,b=span
@@ -34478,6 +34520,7 @@ def _v105_metric_modality_issue(value, evidence):
 def _v106_review_class(item):
     label=str(item.get('label','')).casefold()
     action=str(item.get('action','')).casefold()
+    if label.startswith('standalone project discrepancy') or label.startswith('resume summary') and ('withheld' in action or 'missing summary' in action):return 'required'
     if label.startswith('qualification ') or label=='vndly comments':
         return 'advisory'
     if (item.get('kind') in {'degree','text','onsite','skill','candidate_name','capital_context'}
@@ -34610,6 +34653,11 @@ def _v106_degree_review(record,items):
                 record['items']=_v107_remove_verified_degree_items(record['items'],verified_rows)
                 record.setdefault('confirmed_corrections',[]).extend(corrections)
                 record['unlocked']=False
+                if record['client']=='Freddie Mac' and record.get('package',{}).get('vndly_summary'):
+                    original_comments=record['package']['vndly_summary']
+                    updated=_v108_confirmed_comment_education(original_comments,record['confirmed_corrections'])
+                    if updated!=original_comments:record['v108_confirmed_vndly_comments']=updated
+                record['v108_post_confirmation_audit']={'corrections':copy.deepcopy(record['confirmed_corrections']),'remaining':copy.deepcopy(record['items']),'document_sha256':hashlib.sha256(data).hexdigest()}
                 st.session_state[_V98_RESULT]=record
                 _v86_record(record['client'],'v106_recruiter_confirmed_corrections',record['confirmed_corrections'])
                 _v86_record(record['client'],'v106_remaining_review',record['items'])
@@ -34651,8 +34699,7 @@ def _v106_degree_dates(mapping,raw,client):
             if len(years)==1:hits.add(years[0])
         if len(hits)==1:
             year=next(iter(hits));mapping['Degree'+i]=degree+' ('+year+')'
-            existing=str(mapping.get('DegreeStatus'+i,'') or mapping.get('Completed'+i,'')).strip()
-            status=existing if existing in ('Yes','No') else _v86_education_status(dict(School=school,Degree=degree),raw)[0]
+            status=_v86_education_status(dict(School=school,Degree=degree),raw)[0]
             mapping['DegreeStatus'+i]=status
             if client=='Navy Federal':mapping['Completed'+i]=status
             _v86_record(client,'v106_academic_source_date_'+i,dict(source_date=year,completion_status=status))
@@ -34816,6 +34863,13 @@ _V106_FRED_SIGNALS=(
  ('ETL',r'\bETL\b',r'\b(?:ETL|data transformation|data processing|PySpark)\b'),
  ('Code Reviews',r'\b(?:code|pull.request|PR) reviews?\b|\bpeer.review(?:ed|ing)?\b',r'\b(?:code review|peer.review|pull.request)'),
  ('Prism Analytics',r'\b(?:Workday\s+)?Prism Analytics\b',r'\bPrism(?: Analytics)?\b'),
+    ('BIRT Reporting',r'\bBIRT\b',r'\bBIRT\b'),
+    ('Workday Reporting',r'\b(?:Workday|Composite|Standard|Advanced|BIRT|custom) reports?\b|\bWorkday Reporting\b',r'\bWorkday Reporting\b|\bComposite Reports?\b'),
+    ('Workday Financials',r'\bWorkday(?: Financials|[^.;]{0,120}\bFinancials)\b',r'\bWorkday Financials\b'),
+    ('Predictive Analytics',r'\bpredictive analytics\b',r'\bpredictive (?:analytics|modeling)\b'),
+    ('data validation',r'\b(?:data|calculation|regression|output) validation\b|\bvalidat\w*\b',r'\bvalidat\w*\b'),
+    ('PySpark',r'\bPySpark\b',r'\bPySpark\b'),
+    ('Test Driven Development (TDD)',r'\b(?:ATDD|TDD|test.driven development)\b',r'\b(?:test|testing|TDD)\b'),
 )
 
 
@@ -34837,12 +34891,12 @@ def _v106_fred_signal_skills(ranked,catalog,req,evidence,context,selected_must=N
         quote=next((line for line in lines if re.search(pattern,line,re.I) and re.search(r'\b(?:built|develop\w*|implement\w*|refactor\w*|design\w*|optim\w*|tun\w*|used|using|maintain\w*|review\w*|test\w*|execut\w*|validat\w*|created|work\w*|deliver\w*|integrat\w*|wrote|support\w*)\b',line,re.I) and not re.search(r'\b(?:no experience|lack\w*|learning|training|exposure to)\b',line,re.I)), '')
         if not quote:continue
         category='exact_structured_must' if key in must else 'exact_structured_nice' if key in nice else fred_skill_priority_category(name,req) or 'additional_high_value'
-        if category=='jd_supported_coverage':continue
+        if category=='jd_supported_coverage' and name not in {'BIRT Reporting','Predictive Analytics','Workday Financials','Workday Reporting'}:continue
         if name=='Prism Analytics':
             result=[x for x in result if fred_normalize_skill_name(x.get('skill_name'))!='prism' or str(x.get('source_category','')).startswith('exact_structured')]
         result.append(dict(lookup[key],skill_name=name,source_category=category,evidence=quote,reason='Verified role-relevant hands-on source work',work_history_evidence_strength=2));existing.add(key)
     order={'exact_structured_must':0,'required_job_intelligence':1,'manager_priority':2,'exact_structured_nice':3,'preferred_job_intelligence':4,'jd_supported_coverage':5,'additional_high_value':6}
-    return sorted(result,key=lambda x:order.get(x.get('source_category'),7))
+    return _v108_rank_fred_signals(result,order,role)
 
 
 def _v106_umbrella_ai_duration(label,accepted,timeline):
@@ -34873,9 +34927,422 @@ def _v106_comment_style_issues(summary,primary,req,context):
         issues.append('MSP comments quality: a role-relevant Workday Pro certification appears in candidate evidence; include its precise supported title if verified, ahead of less relevant metrics.')
     if re.search(r'\b(?:AWS|Amazon Web Services)\b',role,re.I) and re.search(r'\bAWS Certified\s+(?:Solutions? Architect|Developer|Data Engineer)\b',primary,re.I) and not re.search(r'\bAWS[^.]{0,80}\bcertif|\bAWS Certified\b',summary,re.I):
         issues.append('MSP comments quality: include the relevant candidate-supported AWS certification if its name/status are verified.')
-    if re.search(r'\b(?:PhD|Master[’\']?s|Master of Science|quantitative (?:field|discipline))\b',role,re.I) and re.search(r'\b(?:Master of Science|Master[’\']?s|PhD|Doctor of Philosophy)\b',primary,re.I) and not re.search(r'\b(?:MS|M\.S\.|Master[’\']?s?|PhD|Doctorate|graduate.level)\b',summary,re.I):
+    if re.search(r'\b(?:PhD|Master[’\']?s|Master of Science|quantitative (?:field|discipline))\b',role,re.I) and re.search(r'\b(?:Master of Science|Master[’\']?s|PhD|Doctor of Philosophy)\b',primary,re.I) and not re.search(r'\b(?:MS|M\.S\.|Master[’\']?s?|PhD|Doctorate|graduate.level|graduate education)\b',summary,re.I):
         issues.append('MSP comments quality: the role has a graduate education pathway; use the supported educational background, without inferring degree completion or equivalence.')
     return issues
+
+
+# ====================================================================
+# v108: source-owned project groups, exact credentials, verified corrections,
+# conservative duration and MSP output improvements. No new API dependency.
+# ====================================================================
+def _v108_project_heading(text):
+    return bool(re.fullmatch(r'(?:projects|(?:personal|academic|independent|side|standalone|portfolio|selected|technical|professional) projects|project portfolio)\s*:?',_strip_list_marker_only(str(text)).strip(),re.I))
+
+
+def _v108_project_partition(blocks,anchors=()):
+    """Only bounded standalone groups, never an employer's Project: label."""
+    groups=[];selected=set()
+    for i,b in enumerate(blocks):
+        t=_strip_list_marker_only(str(b.get('text',''))).strip()
+        fused=re.match(r'^PROJECTS\s+(.+\b(?:Independent Project|Independent Study)\b.+)$',t,re.I)
+        if i in selected or not (_v108_project_heading(t) or fused):continue
+        if any(a>i for a in anchors):continue
+        heading='PROJECTS' if fused else t
+        t=heading
+        named=bool(re.match(r'(?:personal|academic|independent|side|standalone|portfolio) projects|project portfolio',t,re.I))
+        if not named and not anchors:
+            if not any(_v99_section_kind(x.get('text'))=='work' for x in blocks[:i]):continue
+        end=next((j for j in range(i+1,len(blocks)) if _v99_section_kind(blocks[j].get('text')) or _v108_project_heading(blocks[j].get('text'))),len(blocks))
+        body=blocks[i+1:end]
+        if fused:body=[dict(b,text=fused[1],is_list=False)]+body
+        if len(body)<2:continue
+        title=_strip_list_marker_only(body[0]['text']).strip()
+        explicit=bool(re.search(r'\b(?:independent (?:project|study)|personal project|academic project|portfolio project|founder & developer)\b',title,re.I))
+        metadata=len(body)>1 and bool(re.search(r'https?://|\b\w+\.(?:com|org|io|dev)\b',str(body[1]['text']),re.I))
+        boundary=(str(b.get('style','')).casefold() in {'heading 1','title'} or t.isupper()) and end<len(blocks)
+        if not (named or explicit or metadata or boundary):continue
+        if len(title)>240 or _looks_like_pagination_artifact(title):continue
+        if re.match(r'^(?:responsibilities|duties|environment|technologies)\s*:',title,re.I):continue
+        # A bare uppercase heading is acceptable only with project-title
+        # formatting and a real next top-level section, not an employer project list.
+        if not (named or explicit or metadata) and (body[0].get('is_list') or not re.search(r'[-–—|:]|\b(?:application|system|platform|project|portfolio)\b',title,re.I)):continue
+        if not any(x.get('is_list') or len(str(x.get('text','')).split())>=8 for x in body[1:]):continue
+        group=[dict(b,text=heading,is_list=False)]+[dict(x) for x in body]
+        group[0]['is_list']=False
+        groups.append(group);selected.update(range(i,end))
+    return groups,selected
+
+
+def _v95_project_sections(raw_text,experience):
+    blocks=_source_blocks_for_text(raw_text)
+    if not blocks:return raw_text,[]
+    anchors=[a for a in _resilient_role_anchors(experience or [],blocks) if a is not None]
+    groups,selected=_v108_project_partition(blocks,anchors)
+    if not groups:return _v95_project_sections_legacy(raw_text,experience)
+    # Do not partition a purported standalone section preceding a recognized role.
+    if not anchors and experience:return _v95_project_sections_legacy(raw_text,experience)
+    kept=[dict(b,index=j) for j,b in enumerate(b for i,b in enumerate(blocks) if i not in selected)]
+    history='\n'.join(b['text'] for b in kept if b.get('text'))
+    original=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw_text),{})
+    _SOURCE_FIDELITY_REGISTRY[_source_key(history)]=dict(original,blocks=kept,v108_projects=groups)
+    return history,groups
+
+
+def _v108_projects_for_raw(raw):
+    entry=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{})
+    if entry.get('v108_projects'):return entry['v108_projects']
+    groups,_=_v108_project_partition(_source_blocks_for_text(raw))
+    if groups:return groups
+    groups,_=_v108_project_partition(entry.get('native_blocks') or [])
+    return groups
+
+
+def _v108_audit_projects(raw,paragraphs,client,stage):
+    groups=_v108_projects_for_raw(raw)
+    if not groups:return []
+    final=[_v99_compare_text(_strip_list_marker_only(p)) for p in paragraphs]
+    whole=''.join(final);problems=[];checked=0
+    for group in groups:
+        head=_v99_compare_text(group[0]['text'])
+        # Require the section heading plus every item in order. In a PDF
+        # paragraphs may wrap, so compare a contiguous compact sequence.
+        expected=[_v99_compare_text(_strip_list_marker_only(b['text'])) for b in group if b.get('text')]
+        starts=[i for i,v in enumerate(final) if v==head]
+        cursor=0
+        if len(starts)!=1:problems.append('Standalone project heading is missing or duplicated: '+group[0]['text']);continue
+        before=''.join(final[:starts[0]]);after=''.join(final[starts[0]:])
+        for j,v in enumerate(expected):
+            if not v:continue
+            pos=after.find(v,cursor)
+            if pos<0:problems.append('Standalone project content missing or out of order: '+group[j]['text'][:180])
+            else:
+                checked+=1;cursor=pos+len(v)
+            if j and len(v)>=35 and v in before:problems.append('Standalone project content also appears before its section; confirm ownership: '+group[j]['text'][:140])
+    _v86_record(client,'v108_'+stage.casefold()+'_project_ownership',dict(verified=not problems,groups=len(groups),checked=checked,missing=problems,status='Standalone projects verified separately from employment' if not problems else 'Standalone project retention/ownership requires correction'))
+    if stage=='Word':
+        for problem in problems:_v98_review(client,'Standalone project discrepancy',problem)
+    return problems
+
+
+def _v108_dated_projects(raw):
+    out=[]
+    for group in _v108_projects_for_raw(raw):
+        title_records=[]
+        for i,b in enumerate(group[1:],1):
+            t=_strip_list_marker_only(b['text'])
+            m=re.search(_FANNIE_RANGE_PATTERN,t,re.I)
+            if not m or not _fannie_parse_any_date_range(m.group()):continue
+            prefix=t[:m.start()].strip(' |–—-:')
+            if not prefix or len(prefix)>180 or re.search(r'\b(?:worked|developed|implemented|built|supported)\b',prefix,re.I):continue
+            if b.get('is_list') and not re.search(r'\b(?:independent|personal|academic|founder|project)\b',prefix,re.I):continue
+            title_records.append((i,prefix,m.group()))
+        for j,(i,title,dates) in enumerate(title_records):
+            end=title_records[j+1][0] if j+1<len(title_records) else len(group)
+            evidence=[title]+[_strip_list_marker_only(x['text']) for x in group[i+1:end] if x.get('text')]
+            out.append(dict(company='Independent project: '+title,project=title,dates=_fannie_standardize_display_dates(dates),evidence=evidence,evidence_ids=[dict(id=str(k+1),text=x) for k,x in enumerate(evidence)],_v103_project=True,_v108_independent_project=True))
+    return out
+
+
+def _fannie_skills_source_timeline(experience,raw_text):
+    timeline=_fannie_skills_source_timeline_employment(experience,raw_text)
+    # Project records never contribute to professional/employment tenure.
+    # Their separate source-owned evidence can support explicitly matched skills.
+    for r in _v108_dated_projects(raw_text):
+        if any(_v99_compare_text(r['project']) in _v99_compare_text(x.get('company','')) for x in timeline):continue
+        r['role_id']=str(max([int(x['role_id']) for x in timeline if str(x['role_id']).isdigit()]+[len(experience or [])])+1)
+        timeline.append(r)
+    return timeline
+
+
+def _v108_cert_key(value):
+    # Ignore typographic punctuation but never digits, words, status or issuer.
+    return re.sub(r'[^a-z0-9]+','',unicodedata.normalize('NFKC',str(value or '')).casefold())
+
+
+def _v108_cert_records(blocks):
+    records=[];section=False
+    for b in blocks:
+        t=_strip_list_marker_only(str(b.get('text',''))).strip()
+        kind=_v99_section_kind(t)
+        if kind:
+            section=kind=='credentials';continue
+        if not section:continue
+        # Exact source credential lines with sufficiently explicit name. Avoid
+        # splitting multi-credential groups or table values on arbitrary commas.
+        if len(t)>240 or not re.search(r'\b(?:certif(?:ied|ication|icate)|workday pro|licen[cs]e)\b',t,re.I):continue
+        if re.search(r'\b(?:responsible for|developed|implemented|managed|worked|supported)\b',t,re.I):continue
+        if re.search(r',\s*(?:AWS|Google|Microsoft|Workday|Oracle|Certified)\b',t,re.I) or len(t.split(';'))>1:continue
+        records.append(t)
+    return list(dict.fromkeys(records))
+
+
+def _v108_merge_certs(items,records):
+    out=list(items)
+    for r in records:
+        key=_v108_cert_key(r)
+        matches=[i for i,x in enumerate(out) if _v108_cert_key(x)==key]
+        if not matches:
+            # Restore a source-qualified name only when extracted name is
+            # an exact prefix of the same credential and there is one match.
+            matches=[i for i,x in enumerate(out) if len(_v108_cert_key(x))>=15 and key.startswith(_v108_cert_key(x)) and sum(_v108_cert_key(z).startswith(_v108_cert_key(x)) for z in records)==1]
+        if matches:
+            out[matches[0]]=r
+            out=[x for i,x in enumerate(out) if i not in matches[1:]]
+        elif key and not any(key in _v108_cert_key(x) for x in out):
+            out.append(r)
+    return out
+
+
+def _v108_verify_academic_status(mapping,raw,client):
+    for k in list(mapping):
+        if not re.fullmatch(r'School\d+',k):continue
+        i=k[6:];school=mapping.get(k,'');degree=str(mapping.get('Degree'+i,'') or '')
+        if not school or not _has_formal_academic_credential_signal(degree):continue
+        plain=re.sub(r'\s*\((?:19|20)\d{2}(?:\s*[-–—]\s*\d{2,4})?\)\s*$','',degree)
+        # Never preserve a template/model Yes solely because it was already in mapping.
+        status,_=_v86_education_status(dict(School=school,Degree=plain),raw)
+        prior=mapping.get('DegreeStatus'+i,'')
+        mapping['DegreeStatus'+i]=status if status in ('Yes','No') else ''
+        if client=='Navy Federal':mapping['Completed'+i]=mapping['DegreeStatus'+i]
+        if prior!=mapping['DegreeStatus'+i]:
+            _v86_record(client,'v108_academic_status_'+i,dict(prior=prior,verified=mapping['DegreeStatus'+i]))
+
+
+def _v108_blocking_form_items(items):
+    return [x for x in items if x.get('kind') in {'degree','text','onsite','skill','candidate_name','capital_context'} or str(x.get('label','')).casefold()=='candidate name']
+
+
+def _v108_consistency(mapping,raw,client):
+    # Use explicit form facts only; never infer immigration status or change a field.
+    try:snapshot=_diagnostic_form_snapshot(client)
+    except Exception:snapshot={}
+    facts={re.sub(r'[^a-z]','',str(k).casefold()):str(v or '').strip() for k,v in (snapshot.items() if isinstance(snapshot,dict) else snapshot)}
+    facts.update({re.sub(r'[^a-z]','',str(k).casefold()):str(v or '').strip() for k,v in mapping.items() if isinstance(v,str)})
+    yes=lambda v:v.casefold() in {'y','yes','true'}
+    sponsorship=next((v for k,v in facts.items() if 'sponsor' in k),'')
+    auth=next((v for k,v in facts.items() if ('unrestricted' in k or 'auth' in k) and ('authorization' in k or 'work' in k)),'')
+    if yes(sponsorship) and yes(auth):_v98_review(client,'Work authorization confirmation','The entered sponsorship and unrestricted-work-authorization answers are both affirmative. Confirm both with the candidate; no answer has been changed.')
+    former=next((v for k,v in facts.items() if 'former' in k and ('freddie' in k or 'fannie' in k)),'')
+    rehire=next((v for k,v in facts.items() if 'rehire' in k),'')
+    if yes(former) and rehire.casefold() in {'','no','n','unknown','not confirmed','pending'}:_v98_review(client,'Rehire eligibility confirmation','Former client employment is indicated. Confirm the applicable MSP rehire eligibility check before submitting.')
+    loc=str(mapping.get('Location','') or '').strip()
+    # Only a contact-header location qualifies; never compare work locations.
+    if loc:
+        head='\n'.join(raw.splitlines()[:5])
+        m=re.search(r'(?m)^\s*([A-Za-z][A-Za-z .\'-]{1,45},\s*[A-Z]{2})(?:\s*\||\s+\d{5}|\s*$)',head)
+        if m and _v99_compare_text(m[1])!=_v99_compare_text(loc) and _v99_compare_text(m[1]) not in _v99_compare_text(loc):
+            _v98_review(client,'Current location confirmation','Entered current location differs from the original resume contact header. Confirm the current city and state; the entered value was retained.')
+
+
+def _v108_numeric_claims(value):
+    pat=r'(?<![\w.])(?:\$\s*)?\d[\d,]*(?:\.\d+)?\s*(?:%|\+?\s*years?\b|\+?\s*(?:million|billion|thousand|projects|users|clients|records|tickets|employees|applications|transactions|patents)\b|[MBK](?!\w))'
+    out=[]
+    for m in re.finditer(pat,str(value or ''),re.I):
+        literal=m.group()
+        norm=re.sub(r'[\s,]','',literal.casefold()).rstrip('s')
+        # Only an explicit currency marker or uppercase abbreviated magnitude;
+        # don't interpret memory MB, version numbers or lowercase unit letters.
+        short=re.fullmatch(r'(\$?\d+(?:\.\d+)?)([MBK])',re.sub(r'[\s,]','',literal))
+        if short:norm=short[1]+{'M':'million','B':'billion','K':'thousand'}[short[2]]
+        elif re.fullmatch(r'\$?\d+(?:\.\d+)?[mbk]',norm):continue
+        out.append((literal,norm))
+    return out
+
+
+def _v108_repair_summary(value,evidence,unknown):
+    # Retain only an already-generated complete sentence that occurs literally
+    # in candidate evidence; do not invent a replacement or substitute numbers.
+    source=_v99_compare_text(evidence)
+    sentences=re.split(r'(?<=[.!?])\s+',str(value))
+    kept=[x for x in sentences if len(x.split())>=6 and not any(u in x for u in unknown) and _v99_compare_text(x) in source]
+    return ' '.join(kept)
+
+
+def _v108_specific_skill_supported(label,role,selected):
+    key=re.sub(r'[^a-z0-9]+',' ',str(label).casefold()).strip()
+    if key not in {'sql server','microsoft sql server','ms sql server'}:return True
+    # Generic SQL is insufficient; retain SQL Server-specific dialect and
+    # service evidence already accepted by the historical project audit.
+    return bool(re.search(r'\b(?:Microsoft\s+)?SQL[ -]+Server\b|\bT[ -]?SQL\b|\bAzure SQL\b','\n'.join(str(x) for x in role.get('evidence',[])),re.I))
+
+
+def _v108_partial_umbrella(payload,idx,timeline,raw,accepted,uncertain):
+    usable=[r for r in accepted if str(r.get('company','')) not in uncertain]
+    if not usable:return ''
+    temp=dict(payload)
+    temp[f'SKILL{idx}_ROLE_EVIDENCE']=[dict(role_id=r['role_id'],evidence_id=r['evidence_id'],quote='') for r in usable]
+    temp[f'SKILL{idx}_TENURE_QUOTE']=''
+    value,_=_fannie_skill_years_from_evidence(temp,idx,timeline,raw)
+    return value
+
+
+def _v108_normalize_degree_identifiers(value):
+    t=str(value or '')
+    for pattern,replacement in [(r'\bM\.?\s*S\.?\b|\bMaster of Science\b','Master of Science'),(r'\bB\.?\s*S\.?\b|\bBachelor of Science\b','Bachelor of Science'),(r'\bM\.?B\.?A\.?\b|\bMaster of Business Administration\b','Master of Business Administration'),(r'\bPh\.?\s*D\.?\b|\bDoctor of Philosophy\b','Doctor of Philosophy')]:
+        # Restrict initials to an education phrase; MS SQL and state abbreviations stay intact.
+        t=re.sub(pattern+r'(?=\s+(?:in|degree|from|candidate|graduate|\()|\s*[,;.]|\s*$)',replacement,t,flags=re.I)
+    return t
+
+
+def _v108_role_alignment_only(value,names):
+    t=str(value or '')
+    if not names:return t
+    name='(?:'+'|'.join(re.escape(x) for x in names)+')'
+    verb=r'(?:aligns? (?:closely |particularly |very )?(?:well )?with|is (?:particularly )?relevant to|fits|reflects|matches|connects? (?:well )?with)'
+    # Role-owned context only. Stop at a colon, candidate action, semicolon, or sentence boundary.
+    tail=r'[^.;!?:]*?(?=,\s*(?:as|because|having|he|she|they)\b|[.;!?:]|$)'
+    pat=r'\b'+verb+r'\s+(?:(?:what\s+)?'+name+r'(?:[’\']s\s+(?:focus|emphasis|priorities|needs)\s+(?:on|around)|\s+(?:described|discussed|emphasized|outlined))|[^.;!?:]{1,150}?\b'+name+r'\s+(?:described|discussed|emphasized|outlined|identified))'+tail
+    t=re.sub(pat,'aligns with the role',t,flags=re.I)
+    return re.sub(r'\bThis hands-on work aligns with the role\b','This work aligns with the role',t,flags=re.I)
+
+
+def _v108_rank_fred_signals(items,order,role):
+    exact={'exact_structured_must','exact_structured_nice'}
+    # Preserve exact client tags; avoid duplicates introduced by supplements.
+    aliases=[({'birt','business intelligence and reporting tools'},'birt'),({'prism','prism analytics','workday prism analytics'},'prism analytics'),({'rest','restful apis'},'restful apis'),({'automated testing','automation testing','test automation'},'automated testing'),({'relational database','relational databases'},'relational database')]
+    drop=set();keys={fred_normalize_skill_name(x.get('skill_name','')) for x in items}
+    for group,preferred in aliases:
+        present=group&keys
+        if len(present)<2:continue
+        protected={fred_normalize_skill_name(x['skill_name']) for x in items if x.get('source_category') in exact}&present
+        keep=protected or {preferred if preferred in present else sorted(present)[0]}
+        drop.update(present-keep)
+    generic={'jira','confluence','agile','scrum','microsoft office'}
+    direct={'pyspark','pandas','flask','pytest','automated testing','code refactoring','performance optimizations','aws glue','postgresql','microservices','predictive analytics','data validation','test driven development (tdd)','birt','workday financials','workday reporting'}
+    def rank(x):
+        key=fred_normalize_skill_name(x.get('skill_name',''));cat=x.get('source_category')
+        priority=order.get(cat,7)
+        if cat not in exact and key in generic and cat not in {'required_job_intelligence','manager_priority'}:priority=9
+        return priority,0 if key in direct else 1
+    seen=set();out=[]
+    for x in sorted(items,key=rank):
+        k=fred_normalize_skill_name(x.get('skill_name',''))
+        if k in drop or k in seen:continue
+        seen.add(k);out.append(x)
+    return out
+
+
+def _v108_qa_subject(state,review_items,warnings):
+    readiness=(state.get('v86_qa_details') or {}).get('v106_review_at_generation') or {}
+    required=readiness.get('required',sum(_v106_review_class(x)=='required' for x in review_items))
+    advisory=readiness.get('advisory',sum(_v106_review_class(x)!='required' for x in review_items))
+    severity=' WARNING' if required or readiness.get('status')=='draft_pending_corrections' else ' REVIEW' if advisory or readiness.get('internal_only') else ''
+    return f'Formatter QA{severity} [{_FORMATTER_BUILD_VERSION}]'
+
+
+def _v108_matrix_pending(data,items):
+    """Locate only the standard Deloitte matrix by exact header and row label."""
+    from io import BytesIO
+    doc=docx.Document(BytesIO(data));out=[]
+    for ti,table in enumerate(doc.tables):
+        if not table.rows:continue
+        hdr=[_v98_norm(c.text) for c in table.rows[0].cells]
+        if len(hdr)!=3 or hdr[0]!='required skills' or 'number of years' not in hdr[1] or 'companies' not in hdr[2]:continue
+        for ri,row in enumerate(table.rows[1:],1):
+            vals=[c.text.strip() for c in row.cells]
+            if len(vals)!=3 or not vals[0] or not any(_v95_missing(v) for v in vals[1:]):continue
+            out.append(dict(table=ti,row=ri,label=vals[0],years=vals[1],companies=vals[2]))
+    return out
+
+
+def _v108_matrix_patch(data,answers):
+    from io import BytesIO
+    doc=docx.Document(BytesIO(data));pending=_v108_matrix_pending(data,[]);corrections=[]
+    for r in pending:
+        answer=answers.get(r['label'],{})
+        if sum(x['label']==r['label'] for x in pending)!=1:raise ValueError('Matrix row label is ambiguous.')
+        for col,field in [(1,'years'),(2,'companies')]:
+            if not _v95_missing(r[field]):continue
+            value=str(answer.get(field,'')).strip()
+            if _v95_missing(value) or (field=='years' and not re.fullmatch(r'(?:\d{1,2}\+?\s+years?|<1 year)',value,re.I)):
+                raise ValueError('Enter verified '+field+' for '+r['label'])
+            navy_set_cell_text_preserve_format(doc.tables[r['table']].rows[r['row']].cells[col],value)
+            corrections.append(dict(label=r['label'],field=field,original=r[field],confirmed=value,source='Recruiter-confirmed matrix data'))
+    buf=BytesIO();doc.save(buf);result=buf.getvalue()
+    if _v108_matrix_pending(result,[]):raise ValueError('Matrix completeness could not be verified.')
+    return result,corrections
+
+
+def _v108_remove_matrix_items(items,labels):
+    out=[]
+    for x in items:
+        if x.get('label') in labels:
+            action=re.sub(r'Confirm years of experience and update the skills table\.?|Confirm the companies where this skill was used and update the matrix\.?','',str(x.get('action','')),flags=re.I).strip()
+            if not action:continue
+            x=dict(x,action=action)
+        out.append(x)
+    return out
+
+
+def _v108_matrix_review(record,items):
+    if record['client']!='Deloitte':return items,False
+    try:pending=_v108_matrix_pending(record['data'],items)
+    except Exception:
+        st.error('Unable to inspect the skills matrix. Regenerate the document before downloading.')
+        return items,True
+    if not pending:
+        if record.get('v108_matrix_corrections'):st.success('Confirmed skills matrix values saved and verified in the Word document.')
+        return items,False
+    labels={r['label'] for r in pending}
+    st.error('REQUIRED: Complete the verified skills matrix fields before downloading.')
+    st.caption('Confirm the actual duration and company information with the candidate. Do not enter a guess.')
+    answers={}
+    with st.form('_v108_matrix_'+record['run_id']):
+        for i,r in enumerate(pending):
+            st.markdown('**'+r['label']+'**')
+            answers[r['label']]={}
+            if _v95_missing(r['years']):answers[r['label']]['years']=st.text_input('Confirmed years (e.g. 3+ years or <1 year)',key='_v108_matrix_y_'+record['run_id']+'_'+str(i))
+            if _v95_missing(r['companies']):answers[r['label']]['companies']=st.text_input('Confirmed companies',key='_v108_matrix_c_'+record['run_id']+'_'+str(i))
+        clicked=st.form_submit_button('Apply confirmed skills matrix answers',type='primary')
+    if clicked:
+        try:
+            data,corrections=_v108_matrix_patch(record['data'],answers)
+            record['data']=data
+            # Remove only the resolved explicit field instructions, not
+            # duration scope/qualification warnings or other manual issues.
+            record['items']=_v108_remove_matrix_items(record['items'],labels)
+            record['v108_matrix_corrections']=corrections
+            record['v108_post_confirmation_audit']={'corrections':corrections,'remaining':copy.deepcopy(record['items']),'document_sha256':hashlib.sha256(data).hexdigest()}
+            st.session_state[_V98_RESULT]=record
+            st.rerun()
+        except ValueError as exc:st.warning(str(exc)+' No matrix answers have been applied.')
+    return _v108_remove_matrix_items(items,labels),True
+
+
+def _v108_neutral_education_comments(summary,raw):
+    """Keep an academic credential visible without asserting unconfirmed completion."""
+    text=str(summary or '')
+    blocks=_source_blocks_for_text(raw)
+    lines=[str(b['text']) for a,e in _education_section_ranges(blocks) for b in blocks[a:e]]
+    forms=[
+      (r'\b(?:MBA|Master of Business Administration)\b',r'\ban MBA\b','MBA-level education'),
+      (r'\b(?:M\.?S\.?|Master of Science)\b',r'\b(?:an MS|a Master of Science|a master[’\']s degree)\b','graduate-level education'),
+      (r'\b(?:Bachelor|B\.?[SE]\.?|BTech)\b',r'\ba bachelor[’\']s degree\b','bachelor’s-level education'),
+    ]
+    for source,claim,replacement in forms:
+        hits=[line for line in lines if re.search(source,line,re.I)]
+        if not hits:continue
+        # Explicitly attained status must be scoped to this credential. A
+        # bare year, prior employer, or degree title alone is not confirmation.
+        if all(re.search(r'\b(?:graduated|conferred|awarded|earned|completed)\b',line,re.I)
+               and not re.search(r'\b(?:not|expected|pending|anticipated|pursuing|in progress)\b',line,re.I) for line in hits):continue
+        text=re.sub(r'\b(?:holds|earned|completed)\s+('+claim+r')',lambda m:'has '+replacement,text,flags=re.I)
+        text=re.sub(claim,replacement,text,flags=re.I)
+    return text
+
+
+def _v108_confirmed_comment_education(text,corrections):
+    """Update neutral language only for a uniquely identified confirmed degree."""
+    out=str(text or '')
+    for pattern,neutral,confirmed in [
+        (r'\b(?:MBA|Master of Business Administration)\b','MBA-level education','an MBA'),
+        (r'\b(?:M\.?S\.?|Master of Science)\b','graduate-level education','an MS'),
+        (r'\b(?:Bachelor|B\.?[SE]\.?|BTech)\b','bachelor’s-level education','a bachelor’s degree')]:
+        matches=[c for c in corrections if re.search(pattern,str(c.get('label','')).partition(' / ')[2],re.I)]
+        if len(matches)==1 and matches[0].get('confirmed')=='Yes':
+            out=out.replace(neutral,confirmed,1)
+    return out
 
 
 st.markdown("""
