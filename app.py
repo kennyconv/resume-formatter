@@ -1,3 +1,4 @@
+# v110: skill choices, optional Capital One contact fields, project audits and MSP comments.
 # v109: verified corrections before delivery, field guidance and evidence safeguards.
 # v107: require applied, verified education answers before any Word submission download; separate qualification review.
 # v104 native Fannie/Freddie Bullhorn ID enrichment is retained unchanged.
@@ -4384,7 +4385,7 @@ def _enforce_source_fidelity_strict(data, raw_text, client_name="Resume Formatte
 # --- v55 PRODUCTION RESILIENCE / DIAGNOSTICS ---
 # ====================================================================
 
-_FORMATTER_BUILD_VERSION = "v109"
+_FORMATTER_BUILD_VERSION = "v110"
 
 
 def _formatter_source_filename(raw_text=""):
@@ -8558,7 +8559,8 @@ def process_word_doc(temp_path, mapping, out_path):
                     else:
                         is_answer = key in ['A1', 'A2', 'A3', 'A4', 'A5']
                         is_question = key in ['Q1', 'Q2', 'Q3', 'Q4', 'Q5']
-                        replace_tag_safely(p, tag, str(value).strip(), unbold=is_answer, force_bold=is_question, font_name=target_font)
+                        display=_v110_question_text(p,key,value) if is_question and 'FormerCapitalOne' in mapping else str(value).strip()
+                        replace_tag_safely(p, tag, display, unbold=is_answer, force_bold=is_question, font_name=target_font)
     for table in doc.tables:
         for row in table.rows:
             for cell in row.cells:
@@ -15079,24 +15081,7 @@ DRAFT COMMENTS:
 {draft_summary}
 
 RULES:
-- Write 4-6 natural sentences in one paragraph, usually 120-175 words; up to
-  195 words only when additional concrete project/credential facts materially
-  strengthen the shortlist case. A narrower candidate may need fewer words.
-- Lead with first name, accurate professional positioning and defensible
-  experience scope. Include relevant documented education, directly pertinent
-  certification, former Freddie/rehire or genuinely helpful onsite logistics
-  when verified. Do not infer degree completion just from dates. Do not omit a role-specific certification in favor of a
-  generic tool list or less important performance metric.
-- Make sentence two or three a specific recent or most relevant named employer
-  PROJECT and what the candidate actually built, maintained, diagnosed or
-  improved, connected naturally to what the actual supplier-call speaker
-  described. Example: "His current work at [employer] is particularly relevant
-  to what [speaker] described on the supplier call, as he develops ...".
-  If the speaker is unknown, use the project evidence without invented names.
-- Follow with 1-3 genuinely distinct project examples or concrete secondary
-  strengths from other employers. Preserve date and ownership scope and explain
-  adjacent experience truthfully; do not transform orchestration support into
-  complete custom application development, or model-code work into model design.
+{_v110_msp_brief()}
 - Explicitly supplied supplier endorsements, consultant tenure/project history
   and candidate interest may strengthen the lead; never infer them from a
   former-worker flag, job timing, job description or internal notes. Relevant
@@ -15113,7 +15098,7 @@ RULES:
 - Use the candidate's FIRST NAME only in narrative prose. Never repeat the full
   legal name inside the Comments paragraph.
 - If the only former-Freddie logistics fact is a combined "Former CW/Employee? Yes"
-  flag, use the neutral phrase "former Freddie Mac professional". Do NOT infer
+  flag, say the person previously worked at Freddie Mac. Do NOT infer
   "employee", "contingent worker", or "contractor" from that ambiguous flag.
 - Write as an Account Manager to a largely nontechnical MSP: plain English,
   candidate-first proof, no audit language, no explanation of the role to the MSP.
@@ -15424,24 +15409,7 @@ Use plain business language first and technical detail only where it strengthens
  Do not conflate AI model usage with coding-agent implementation.
 
 LENGTH / STRUCTURE:
-- Write 4-6 natural sentences in one paragraph, usually 120-175 words; up to
-  195 words only when additional concrete project/credential facts materially
-  strengthen the shortlist case. A narrower candidate may need fewer words.
-- Lead with first name, accurate professional positioning and defensible
-  experience scope. Include relevant documented education, directly pertinent
-  certification, former Freddie/rehire or genuinely helpful onsite logistics
-  when verified. Do not infer degree completion just from dates. Do not omit a role-specific certification in favor of a
-  generic tool list or less important performance metric.
-- Make sentence two or three a specific recent or most relevant named employer
-  PROJECT and what the candidate actually built, maintained, diagnosed or
-  improved, connected naturally to what the actual supplier-call speaker
-  described. Example: "His current work at [employer] is particularly relevant
-  to what [speaker] described on the supplier call, as he develops ...".
-  If the speaker is unknown, use the project evidence without invented names.
-- Follow with 1-3 genuinely distinct project examples or concrete secondary
-  strengths from other employers. Preserve date and ownership scope and explain
-  adjacent experience truthfully; do not transform orchestration support into
-  complete custom application development, or model-code work into model design.
+{_v110_msp_brief()}
 - Explicitly supplied supplier endorsements, consultant tenure/project history
   and candidate interest may strengthen the lead; never infer them from a
   former-worker flag, job timing, job description or internal notes. Relevant
@@ -15460,8 +15428,8 @@ LENGTH / STRUCTURE:
 - IMPORTANT FOR FORMER-FREDDIE STATUS: the current UI field combines CW and
   employee status. If CANDIDATE SUBMISSION FACTS only says
   former_freddie_cw_or_employee = Yes, that proves only that the candidate
-  previously worked at Freddie in some capacity. Say "former Freddie Mac
-  professional". Do NOT infer "former employee", "contingent worker",
+  previously worked at Freddie in some capacity. Prefer "previously worked
+  at Freddie Mac" or describe the previous assignment. Do NOT infer "former employee", "contingent worker",
   "contractor", or any more specific status unless a candidate source explicitly
   establishes it.
 - The comments are allowed to be more explicit than the resume Summary because
@@ -15481,22 +15449,9 @@ LENGTH / STRUCTURE:
   eligibility, current location, and onsite availability may be cited from the
   structured CANDIDATE SUBMISSION FACTS. Role-source wording may explain
   transferability, but may not substitute for candidate evidence.
-- Open with the candidate's first name and strongest supported differentiator.
-- Write like the account manager speaking to the MSP: lead with actual professional positioning, relevant verified credential, and meaningful confirmed logistics only when they add value. Do not mention the city/state for a remote-only candidate simply because it was entered.
-- Connect one specific recent named project and concrete technical work to what the actual supplier-call speaker described. Then include complementary prior project evidence and supported outcomes. Use the latest dated MSP updates to resolve earlier instructions; distinguish actual hands-on work, certification, exposure, and individual skill duration. Avoid restating requirements or implying an unverified degree is completed.
-- For each claim about the candidate use candidate evidence; for a role alignment clause attribute it explicitly to the manager, without implying the candidate performed that role's exact responsibilities. Never assert a qualification simply because it appears in the requisition.
-  A verified former-client relationship, rehire eligibility and local onsite
-  availability are useful where they matter. Use candidate-specific concrete
-  proof of the most important role priorities before secondary metrics/tools.
-- Use simple, natural business English that a nontechnical MSP can understand.
-  Retain important technical terms, but show what the candidate did with them.
-  Close with a natural connection to the supplier-call guidance or other
-  strong candidate evidence. Do not force a fixed sentence formula or canned closer.
-- Incorporate factual answers naturally. Never name the evidence source in prose.
-- Write as the account manager speaking directly to the MSP. Give the first name, role and supported experience, then connect a concrete current project and personal contribution to the supplier-call speaker's specific priority. Include the speaker only when unambiguous.
-- Distinguish building applications from supporting integrations or orchestrations. Distinguish financial calculation maintenance from designing statistical models. Do not turn related work into direct expertise.
-- Mention each credential only once. When credential completion is uncertain, use neutral language such as graduate-level education in the stated field. End with an additional relevant example, avoiding phrases such as "adds practical evidence" or "adds relevant background".
-  Preserve shared ownership, prior experience and other factual scope distinctions.
+- Keep named projects and actions with the correct employer.
+- Use the latest dated updates to resolve changes in the role. Preserve the
+  distinction between confirmed facts, exposure and hands-on work.
 
 SUPPLIER-CALL PARTICIPANT RULE:
 - When SPOTLIGHT HIRING MANAGER NAME identifies actual speakers who gave substantive
@@ -15505,9 +15460,7 @@ SUPPLIER-CALL PARTICIPANT RULE:
 - The candidate remains the subject. Never write "giving [manager] evidence",
   "gives [manager] the background", or wording that reads as though the manager
   possesses the candidate's experience. Do not address or explain the role to the MSP.
-- For example: "Her experience coordinating concurrent automation projects and
-  reporting to senior leadership aligns closely with the role Bruce and Colton
-  described on the supplier call." Vary the structure naturally; this is not a template.
+- Let the actual work show why it matters. Avoid generic alignment claims.
 - Do not announce the manager's priorities separately or say "the resume documents",
   "in the vetting responses", "candidate clarifications", or similar evidence-audit language.
 - If no reliable speaker is identified, omit the name. Never invent attribution.
@@ -15543,7 +15496,7 @@ EVIDENCE / TRANSFERABILITY BOUNDARY - ABSOLUTE:
 
 STYLE - VERY IMPORTANT:
 - Write like an experienced recruiter sending a concise internal candidate note.
-- Use the candidate's FIRST NAME naturally after the first sentence.
+- Start with the first name and use natural pronouns or the first name thereafter.
 - NEVER use honorifics or formal references such as "Mr.", "Ms.", "Mrs.",
   "Dr.", "Mr. Zaman", "Ms. Fisher", "the candidate", etc.
 - Preserve employer names exactly as they appear in the resume. Do not silently
@@ -15552,33 +15505,7 @@ STYLE - VERY IMPORTANT:
 - Prefer factual evidence over claims about fit.
 - Keep the paragraph skimmable; avoid long comma-heavy inventory sentences.
 - Do not simply paraphrase or duplicate the formatted resume Summary.
-- The final sentence may be more explicit than the resume Summary about WHY the
-  candidate should advance, as long as it is phrased as evidence-based
-  transferability rather than unsupported praise.
-- FINAL-SENTENCE SIGNAL RULE: prefer 2-4 concrete, supported secondary shortlist
-  signals that matter to this requisition and have not already dominated the
-  paragraph (for example domain knowledge, a preferred platform, Agile/User
-  Stories, SharePoint, Power Platform, or another supported JD/preferred item).
-  Do NOT spend the final sentence on generic language such as "supports the
-  need", "strong fit", or "can contribute" when concrete supported signals
-  are available.
-
-GOOD MODEL - communications example:
-"Kristin is a senior communications specialist with 18+ years of experience
- developing business communications, change communications, and audience-focused
- content across technology and government environments. At CGI, she managed
- enterprise communication channels and repositories including SharePoint for a
- 7,000+ employee technology organization and supported high-volume communications
- workstreams. She has independently created newsletters, presentations, web and
- digital content, implementation communications, and executive materials while
- translating complex business and technical information into clear,
- audience-specific messaging. Her hands-on content production, SharePoint
- experience, operational coordination, and technology-change communications
- support the need for a seasoned individual contributor who can independently
- execute communications deliverables."
-
-The example demonstrates the desired DENSITY and recruiter tone. Do not copy its
-wording or force its structure onto technical roles.
+- End on one new, specific reason to advance the candidate. Do not repeat a list of tools.
 
 BANNED / AVOID:
 - "strongly matching", "aligning perfectly", "perfectly aligns", "ideal fit",
@@ -15908,11 +15835,7 @@ Return ONLY:
         )
 
         if isinstance(repaired_summary, dict):
-            old_hard = sum(fred_grounding_error_is_hard(e) for e in prior_errors)
-            new_hard = sum(fred_grounding_error_is_hard(e) for e in vndly_summary_errors)
-            if new_hard > old_hard or not vndly_summary.strip() or (
-                old_hard == 0 and new_hard == 0 and len(vndly_summary_errors) >= len(prior_errors)
-            ):
+            if not vndly_summary.strip() or not _v110_repair_improves(prior_errors,vndly_summary_errors):
                 fred_record_qa("comments_repair_rejected", {"proposed": vndly_summary, "errors": vndly_summary_errors, "evidence_validation": comments_validation})
                 vndly_summary, vndly_summary_evidence, vndly_summary_errors = prior_comments, prior_evidence, prior_errors
                 comments_validation = prior_validation
@@ -22774,6 +22697,7 @@ def _v95_capital_finalize(pending, mapping, corrections, remaining):
     with tempfile.TemporaryDirectory(prefix='rf_capital_final_') as tmp:
         word=os.path.join(tmp,base+'.docx');pdf=os.path.join(tmp,base+'.pdf')
         _v95_capital_render_doc(pending['template'],mapping,word,pending['projects'])
+        if pending.get('formatting_only'):_v110_clean_empty_summary(word)
         _v98_capital_word_audit(pending,mapping,word,remaining)
         name_confirmation=next((c for c in corrections if c.get('field')=='FullName'),None)
         if name_confirmation:
@@ -22842,11 +22766,11 @@ def _v95_capital_result(resume_file):
         if items:
             with st.container(border=True):
                 _ui92_section_heading(5,'Review and complete submission')
-                st.markdown('**Resume processing completed.** Confirm the items below before creating the final PDF. Verify missing values with the candidate. Placeholders like TBD will keep the document and email on hold.')
+                st.markdown('**Resume processing completed.** Complete the required items below. If you leave an optional field blank, we’ll ask you to confirm before creating the document.')
                 with st.form('v95_capital_review_'+pending['run_id']):
-                    if any(x['kind']=='skill' for x in items):st.info(_v109_skill_help())
                     for i,item in enumerate(items):
-                        if _v106_review_class(item)=='required':st.markdown('**Required: '+str(item['label'])+'**')
+                        if _v110_optional(item):st.markdown('**'+item['label']+' (optional)**')
+                        elif _v106_review_class(item)=='required':st.markdown('**Required: '+str(item['label'])+'**')
                         else:st.markdown('**'+str(item['label'])+'**')
                         st.caption(_v103_name_message(item['action']) if item['kind']=='candidate_name' else item['action'])
                         field=item.get('key');old=mapping.get(field,'') if field else ''
@@ -22864,12 +22788,18 @@ def _v95_capital_result(resume_file):
                             context_field=item['key'];old_value=str(context.get(context_field,'') or '')
                             if context_field=='availability':
                                 st.caption('Original availability: '+old_value+' | Assignment dates: '+str(context.get('dates','')))
-                            new=st.text_input('Enter the verified value (including if unchanged)',key=widget,placeholder='Confirmation required').strip()
-                            if _v109_invalid_context(context_field,new,context.get('dates','')):
+                            optional=_v110_optional(item)
+                            if optional:
+                                new=st.text_input(item['label'],value=old_value,key=widget,placeholder='Optional',label_visibility='collapsed').strip()
+                            else:
+                                new=st.text_input('Confirm assignment dates',key=widget,placeholder='Confirmation required').strip()
+                            if not optional and _v109_invalid_context(context_field,new,context.get('dates','')):
                                 remaining.append(item)
                             else:
                                 context[context_field]=new
-                                corrections.append(dict(field='Start' if context_field=='availability' else 'FormerCapitalOne',label=item['label'],original=old_value,confirmed=new,source='Recruiter confirmation'))
+                                corrections.append(dict(field='Start' if context_field=='availability' else 'FormerCapitalOne',
+                                    label=item['label'],original=old_value,confirmed=new,
+                                    source=('Optional field left blank by recruiter' if not new else 'Recruiter entry' if optional else 'Recruiter confirmation')))
                             continue
                         elif item['kind'] in {'text','onsite'}:
                             new=st.text_input('Enter the verified value',key=widget).strip()
@@ -22878,9 +22808,9 @@ def _v95_capital_result(resume_file):
                         elif item['kind']=='skill':
                             years,recency=item['years'],item['recency']
                             if item.get('evidence_months'):st.caption(f"Documented relevant employment periods: {item['evidence_months']} months. Enter a higher value only if additional experience was confirmed.")
-                            if _v95_missing(years):years=_v109_duration(st.text_input('Years of experience',key=widget+'_years',placeholder='5, 5+, 5+ years or <1 year'))
+                            if _v95_missing(years):years=_v109_duration(_v110_skill_input('years',widget+'_years'))
                             else:st.caption('Established duration: '+years)
-                            if _v95_missing(recency):recency=_v109_recency(st.text_input('Year last used',key=widget+'_year',placeholder='2025 or Current'))
+                            if _v95_missing(recency):recency=_v109_recency(_v110_skill_input('recency',widget+'_year'))
                             else:st.caption('Established recency: '+recency)
                             errors=_v109_skill_errors(item['label'],years,recency)
                             if errors:
@@ -22898,17 +22828,13 @@ def _v95_capital_result(resume_file):
                             corrections.append(dict(field=field,label=item['label'],original=old,confirmed=new,source='Recruiter confirmation' if new and not _v95_missing(new) else 'Left unresolved'))
                     if context.get('former','').strip().upper()=='Y':
                         mapping['FormerCapitalOne']=_v105_former_client_value(context.get('manager'),context.get('dates'))
-                    if any(c['label']=='Availability to start' and c['field']=='Start' for c in corrections) and context.get('availability') and any(x.get('kind')=='capital_context' and x.get('key')=='availability' for x in items):mapping['Start']=context['availability']
-                    required_remaining=any(_v106_review_class(x)=='required' for x in remaining)
+                    if 'availability' in context:mapping['Start']=context['availability']
                     blocking=_v108_blocking_form_items(remaining)
-                    if required_remaining:
-                        st.warning('Complete the required fields before creating the document. If a value is unknown, confirm it with the candidate first.')
-                    clicked=st.form_submit_button('Apply confirmed answers and create document',type='primary')
-                    if clicked and blocking and not invalid:st.error('Enter verified answers for '+', '.join(x['label'] for x in blocking)+'. Do not use placeholders or copy assignment details into availability.')
+                    clicked,submit=_v110_capital_submit(pending,context,corrections,not invalid and not invalid_names and not blocking)
+                    if clicked and blocking and not invalid:st.error('Complete the required fields for '+', '.join(x['label'] for x in blocking)+'.')
                     if clicked and invalid:
                         for problem in invalid:st.error(problem)
                     if clicked and invalid_names:st.error(' '.join(invalid_names))
-                    submit=clicked and not invalid and not invalid_names and not blocking
         if submit:
             try:
                 with st.spinner('Creating final submission...'):
@@ -22972,7 +22898,7 @@ def capital_one_app():
                 co_location_name = st.text_input("Location Name (e.g., HQ2)", key="co_loc_name")
             
             # --- NEW START DATE LOGIC ---
-            co_start = st.text_input("Availability to Start", key="co_start")
+            co_start = st.text_input("Availability to Start", key="co_start", help="Optional. You can confirm a blank field during review.")
 
         with col2:
             # --- NEW FORMER EMPLOYEE LOGIC ---
@@ -22980,9 +22906,9 @@ def capital_one_app():
             co_mgr = ""
             co_dates = ""
             if Former_CO == "Y":
-                co_mgr = st.text_input("Manager Name", key="co_mgr", help="Enter the verified manager name required by the Capital One submission template.")
+                co_mgr = st.text_input("Manager Name", key="co_mgr", help="Optional. Leave blank if the candidate does not remember.")
                 co_dates = st.text_input("Dates Worked", key="co_dates")
-                if not co_mgr.strip():st.caption("Confirm the manager name before client submission.")
+                if not co_mgr.strip():st.caption("Manager name is optional. Dates worked are required.")
             
             LinkedIn_GitHub_Portfolio_Link = st.text_area("LinkedIn/GitHub/Portfolio Link", height=68, key="co_link")
 
@@ -31887,15 +31813,16 @@ def _v98_review_gate(items, record, pdf=False, education_pending=False):
         st.error(f"NOT SUBMISSION-READY: {len(other_required)} additional required correction(s) remain. Do not submit an unchanged copy." if education_pending else f"NOT SUBMISSION-READY: {len(other_required)} required correction(s) remain. Do not submit an unchanged copy.")
         _v95_show_review(other_required,pdf=pdf,caption='Review these additional required corrections before submitting.' if education_pending else None)
     if advisory:
-        st.warning(f"{len(advisory)} qualification or other review item(s). Verify them before submitting; do not invent missing experience.")
-        _v95_show_review(advisory,pdf=pdf,caption='Review and verify these qualifications before submitting.')
+        count=len(advisory)
+        st.warning(f'Review {count} '+('item' if count==1 else 'items')+' before submitting.')
+        _v95_show_review(advisory,pdf=pdf,caption='Check these details against the candidate’s information.')
     if education_pending:
         # No draft acknowledgement (or advisory acknowledgement) until all
         # identified degree statuses are saved and verified in the actual Word file.
         return False
     if required:
         return st.checkbox('I understand this is an incomplete DRAFT and must be corrected before submission.',key='_v106_draft_ack_'+record['run_id']+'_'+hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()[:10])
-    return st.checkbox('I have reviewed the qualifications and will confirm or disclose outstanding concerns before submission.',key='_v106_advisory_ack_'+record['run_id']+'_'+hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()[:10])
+    return st.checkbox('I have reviewed these items and will confirm or disclose outstanding concerns before submission.',key='_v106_advisory_ack_'+record['run_id']+'_'+hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()[:10])
 
 def _freddie_internal_package_review(item):
     label = str(item.get('label', '')).strip().casefold()
@@ -32589,6 +32516,13 @@ def _v98_final_source_audit(path,raw,client,mapping):
     if client in ('Fannie Mae','Freddie Mac','Navy Federal'):_v99_relocate_independent_sections(path,raw,client)
     if client=='Capital One':_v100_capital_writing_projects(path,raw)
     if client=='Navy Federal':_v106_navy_restore_inventory(path,raw,mapping)
+    projects={}
+    if client=='ADUSA':
+        # Adobe can split a source heading across paragraphs. Compare with
+        # the original reliable native PDF blocks preserved during ingestion.
+        native=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{}).get('native_blocks')
+        projects=_v110_project_history(path,native or _source_blocks_for_text(raw))
+    if projects:_v86_record(client,'v110_project_history',projects)
     doc=docx.Document(path)
     paras=[p.text for p in doc.paragraphs];text='\n'.join(_xml_text(p) for p in doc.element.body if p.tag.rsplit('}',1)[-1] in ('p','tbl'))
     final=_v99_compare_text(text);blocks=_source_blocks_for_text(raw);missing=[];work=False;sections=set();covered=0
@@ -32671,7 +32605,10 @@ def _v98_final_source_audit(path,raw,client,mapping):
         _v103_audit_promotions(doc,mapping,raw)
         _v108_audit_projects(raw,paras,client,'Word')
     if client=='Navy Federal':_v103_audit_condensed(doc,blocks)
-    missing=list(dict.fromkeys(missing));ownership=bool(capital_result and capital_result['verified'] or exact and len(owners)==len(exact))
+    if projects.get('verified'):covered=max(covered,projects['passages'])
+    elif projects:
+        missing.extend('Check the project and its employer in the original resume. '+p for p in projects['projects'])
+    missing=list(dict.fromkeys(missing));ownership=bool(projects.get('verified') or capital_result and capital_result['verified'] or exact and len(owners)==len(exact))
     _v86_record(client,'v98_unmatched_original_history',missing)
     copied=(_formatter_active_run(client) or {}).get('v86_qa_details',{}).get('v105_copied_body_audit',{}) if client=='Deloitte' else {}
     status='material source discrepancies require review' if missing else 'verified exact-source role intervals' if ownership else 'partial text coverage; full role ownership not independently established' if covered else 'no source passages independently audited; compare with original'
@@ -34012,11 +33949,12 @@ def _v105_capital_context_items(manager, dates, availability, former):
         items.append(dict(kind='capital_context', label=label, action=action,key=key))
     if str(former).strip().upper() == 'Y':
         if _v109_invalid_context('manager',manager,dates):
-            add('Former Capital One manager', 'Confirm the manager name required by the client template. Do not guess.')
+            add('Former Capital One manager', 'Enter the manager’s name if known. You may leave this blank.')
         if _v109_invalid_context('dates',dates,dates):
             add('Former Capital One assignment dates', 'Confirm the assignment dates required by the client template.')
+    # Trigger review of missing/ambiguous values. Only assignment dates are mandatory here.
     if _v109_invalid_context('availability',availability,dates):
-        add('Availability to start','Enter confirmed availability, such as a date or notice period. Use a separate answer from assignment dates.')
+        add('Availability to start','Enter a start date or notice period if known. You may leave this blank.')
     elif re.search(r'\b(?:immediate(?:ly)?|asap|right away)\b', str(availability or ''), re.I):
         t = str(dates or '')
         m = re.search(r'\b(?:end(?:ing)?(?:\s+date)?(?:\s+of)?|through|until)\s*[:=]?\s*(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b', t, re.I)
@@ -34029,7 +33967,7 @@ def _v105_capital_context_items(manager, dates, availability, former):
                 # A yearless date is ambiguous; only flag if it is future this year or the entered assignment is explicitly active.
                 ambiguous_active = not m[3] and bool(re.search(r'\b(?:current(?:ly)?|active|ongoing|present)\b', t, re.I))
                 if future or ambiguous_active:
-                    add('Availability to start', 'Confirm immediate availability against the entered assignment end date. Both original form values were retained.')
+                    add('Availability to start', 'Check availability against the assignment end date. Keep, change or clear the value below.')
             except ValueError:
                 pass
     return items
@@ -34218,7 +34156,8 @@ def _v105_capital_owned_check(roles, rendered_lines):
 
 def _v105_capital_roles_for_raw(raw):
     entry=_SOURCE_FIDELITY_REGISTRY.get(_source_key(raw),{})
-    return _v105_capital_explicit_roles(entry.get('native_blocks') or _source_blocks_for_text(raw))
+    blocks=entry.get('native_blocks') or _source_blocks_for_text(raw)
+    return _v105_capital_explicit_roles(blocks) or _v110_capital_list_roles(blocks)
 
 
 def _v105_capital_pdf_ownership(pdf, raw, remaining, roles=None):
@@ -34416,6 +34355,7 @@ def _v105_metric_modality_issue(value, evidence):
 # --- v106: actionable review, exact source recovery and Freddie advocacy ---
 # Local operations only; recruiter confirmation never supplies invented resume evidence.
 def _v106_review_class(item):
+    if _v110_optional(item):return 'advisory'
     label=str(item.get('label','')).casefold()
     action=str(item.get('action','')).casefold()
     if label.startswith('standalone project discrepancy') or label.startswith('resume summary') and ('withheld' in action or 'missing summary' in action):return 'required'
@@ -34819,7 +34759,7 @@ def _v106_comment_style_issues(summary,primary,req,context):
     """Soft quality signals only. The existing evidence validator remains authoritative."""
     if not summary:return []
     role='\n'.join(str((context or {}).get(k,'') or '') for k in ('desc','notes','transcript'))+'\n'+json.dumps(fred_coerce_structured_req(req),ensure_ascii=False)
-    issues=[]
+    issues=_v110_msp_signals(summary)
     if len(summary.split())>195 or '—' in summary:
         issues.append('MSP comments quality: keep one skimmable paragraph within 195 words without em dashes.')
     if re.search(r'\bWorkday (?:Extend|Studio)\b',role,re.I) and re.search(r'\bWorkday Pro\b.{0,80}\b(?:Extend|Integrat\w*)\b',primary,re.I) and not re.search(r'\bWorkday Pro\b|\bWorkday\s+certif',summary,re.I):
@@ -35013,7 +34953,7 @@ def _v108_verify_academic_status(mapping,raw,client):
 
 
 def _v108_blocking_form_items(items):
-    return [x for x in items if x.get('kind') in {'degree','text','onsite','skill','candidate_name','capital_context'} or str(x.get('label','')).casefold()=='candidate name']
+    return [x for x in items if not _v110_optional(x) and (x.get('kind') in {'degree','text','onsite','skill','candidate_name','capital_context'} or str(x.get('label','')).casefold()=='candidate name')]
 
 
 def _v108_consistency(mapping,raw,client):
@@ -35200,14 +35140,13 @@ def _v108_matrix_review(record,items):
         return items,False
     labels={r['label'] for r in pending}
     st.error('REQUIRED: Complete the verified skills matrix fields before downloading.')
-    st.info(_v109_skill_help(False))
     st.caption('Verify the duration and companies with the candidate. Email and download will wait for your answers.')
     answers={}
     with st.form('_v108_matrix_'+record['run_id']):
         for i,r in enumerate(pending):
             st.markdown('**'+r['label']+'**')
             answers[r['label']]={}
-            if _v95_missing(r['years']):answers[r['label']]['years']=st.text_input('Years of experience',placeholder='5, 5+, 5+ years or <1 year',key='_v108_matrix_y_'+record['run_id']+'_'+str(i))
+            if _v95_missing(r['years']):answers[r['label']]['years']=_v110_skill_input('years','_v108_matrix_y_'+record['run_id']+'_'+str(i))
             if _v95_missing(r['companies']):answers[r['label']]['companies']=st.text_input('Confirmed companies',key='_v108_matrix_c_'+record['run_id']+'_'+str(i))
         clicked=st.form_submit_button('Apply confirmed skills matrix answers',type='primary')
     if clicked:
@@ -35347,8 +35286,7 @@ def _v109_deliver(record,draft):
         if status[channel]!='sent':
             st.error(channel+' email could not be confirmed. Check the inbox and email settings before retrying.')
             if not prior:st.button('Retry '+channel+' email',key='_v109_retry_'+channel+'_'+record['run_id'])
-    sent=[channel for channel in channels if status.get(channel)=='sent']
-    if sent:st.caption('Mail server accepted '+('draft ' if draft else '')+' and '.join(sent)+' email'+('s.' if len(sent)>1 else '.'))
+    # Delivery status stays in QA. Only errors require recruiter attention.
 
 
 def _v109_placeholder(value):
@@ -35378,15 +35316,10 @@ def _v109_recency(value):
     return text if re.fullmatch(r'(?:19|20)\d{2}',text) and int(text)<=_formatter_current_year() else ''
 
 
-def _v109_skill_help(recency=True):
-    return ('Enter verified experience as 5, 5+, 5 years, 5+ years or <1 year. We add “years” for you.'
-            +(' For last use, enter Current or a four-digit year through '+str(_formatter_current_year())+'.' if recency else ''))
-
-
 def _v109_skill_errors(label,years,recency):
     issues=[]
-    if not _v109_duration(years):issues.append(label+' — Enter years of experience as 5, 5+, 5+ years or <1 year.')
-    if not _v109_recency(recency):issues.append(label+' — Enter Current or a four-digit last-used year through '+str(_formatter_current_year())+'.')
+    if not _v109_duration(years):issues.append(label+' — Choose one duration or use Other to enter a number of years. Clear any conflicting entry.')
+    if not _v109_recency(recency):issues.append(label+' — Choose Current or a four-digit year. Clear any conflicting entry. Latest year is '+str(_formatter_current_year())+'.')
     return issues
 
 
@@ -35446,16 +35379,16 @@ def _v109_skill_review(record,items):
                 item=dict(item,action=action)
             result.append(item)
         return result
-    st.info('Complete the skills table before download. '+_v109_skill_help())
+    st.markdown('**Complete the missing skill details to continue.**')
     answers={}
     with st.form('_v109_skills_'+record['run_id']):
         for i,row in enumerate(rows):
             st.markdown('**'+row['label']+'**')
             widget='_v109_skill_'+record['run_id']+'_'+str(i)
             y,r=row['years'],row['recency']
-            if _v95_missing(y):y=st.text_input('Years of experience',placeholder='5, 5+, 5+ years or <1 year',key=widget+'_years')
+            if _v95_missing(y):y=_v110_skill_input('years',widget+'_years')
             else:st.caption('Established duration: '+y)
-            if _v95_missing(r):r=st.text_input('Year last used',placeholder='2025 or Current',key=widget+'_year')
+            if _v95_missing(r):r=_v110_skill_input('recency',widget+'_year')
             else:st.caption('Established recency: '+r)
             answers[row['table'],row['row']]=(y,r)
         apply=st.form_submit_button('Apply confirmed skill answers',type='primary')
@@ -35463,7 +35396,7 @@ def _v109_skill_review(record,items):
         try:data,changes=_v109_skill_patch(record['data'],answers)
         except ValueError as exc:st.error(str(exc)+' No changes saved.')
         else:
-            record.update(data=data,skill_corrections=changes,items=without_fields(record['items']),unlocked=False)
+            record.update(data=data,skill_corrections=changes,items=_v98_consolidate(without_fields(record['items'])+_v110_skill_notes(changes)),unlocked=False)
             st.session_state[_V98_RESULT]=record
             st.rerun()
     return without_fields(items),True
@@ -35604,6 +35537,286 @@ def _v109_education_wording(text,rows):
     return out
 
 
+# v110: shared controls for the three review forms. Streamlit submits a form
+# as a unit, so custom inputs are always available without an extra rerun.
+def _v110_skill_input(kind, key):
+    duration = kind == 'years'
+    if duration:
+        title = 'Years of experience'
+        choices = ['<1 year'] + [str(n)+'+' for n in range(1,11)]
+        hint = 'Pick the years of experience. A + means “or more”. For an exact number or over 10, choose Other and type below.'
+        custom = 'Other years of experience'
+        example = 'Enter any number of years, like 4 or 12+'
+    else:
+        title = 'Year last used'
+        year = _formatter_current_year()
+        choices = ['Current'] + [str(year-i) for i in range(11)]
+        hint = 'Still using this skill? Choose Current. Otherwise, pick the last year used or type an earlier year under Other.'
+        custom = 'Other year last used'
+        example = 'Enter a four-digit year, like '+str(year-11)
+    st.markdown('**'+title+'**')
+    st.info(hint)
+    selected = st.radio(title, choices+['Other'], index=None, horizontal=True,
+                        key='rf110pick_'+key, label_visibility='collapsed')
+    typed = st.text_input(custom, key=key, placeholder=example).strip()
+    if selected in choices:
+        normalize = _v109_duration if duration else _v109_recency
+        if typed and normalize(typed)!=normalize(selected):
+            return ''  # Never silently prefer a stale radio choice or typed value.
+        return selected
+    return typed
+
+
+def _v110_optional(item):
+    return item.get('kind')=='capital_context' and item.get('key') in ('manager','availability')
+
+
+def _v110_capital_submit(pending, context, corrections, valid):
+    """Called inside the form. Confirmation expires on edits, errors or run changes."""
+    omitted=[]
+    if str(context.get('former','')).strip().upper()=='Y' and not str(context.get('manager') or '').strip():
+        omitted.append('Former Capital One manager')
+    if not str(context.get('availability') or '').strip():
+        omitted.append('Availability to start')
+    state_key='v110_blank_review'
+    prior=pending.get(state_key)
+    if prior:
+        labels=' and the '.join('**'+name+'** box' for name in prior['fields'])
+        st.warning('Are you SURE you want to proceed with leaving the '+labels+' blank? The blank '+('field will' if len(prior['fields'])==1 else 'fields will')+' appear that way in the document.')
+        # The first button is the Enter-key default. Never use Enter to approve an omission.
+        if st.form_submit_button('Go back and edit answers'):
+            pending.pop(state_key,None)
+            st.rerun()
+            return False,False
+        clicked=st.form_submit_button('Yes, leave blank and create document',type='primary')
+    else:
+        clicked=st.form_submit_button('Apply confirmed answers and create document',type='primary')
+    if not clicked:return False,False
+    if not valid:
+        pending.pop(state_key,None)
+        return True,False
+    digest=hashlib.sha256(json.dumps([pending['run_id'],context,corrections],sort_keys=True,default=str).encode()).hexdigest()
+    if omitted and prior!={'fields':omitted,'digest':digest}:
+        pending[state_key]={'fields':omitted,'digest':digest}
+        st.rerun()
+        return True,False
+    pending.pop(state_key,None)
+    return True,True
+
+
+def _v110_skill_notes(changes):
+    notes=[]
+    for row in changes:
+        if _v95_missing(row.get('years')):
+            row['source']='Recruiter-entered duration. The original skills table had no established duration.'
+            notes.append(dict(kind='manual',label=row['label']+' experience',
+                              action='You entered '+row['confirmed']+'. Check this against the candidate’s confirmation before submitting.'))
+    return notes
+
+
+def _v110_msp_brief():
+    return """Write one paragraph, usually 5-7 short sentences and 110-160 words.
+Stay under 195 words. Use fewer words when the evidence is narrower.
+Write the note a staffing account manager would send to an MSP who wants
+one reason to put this person in front of the hiring manager today.
+- Open with the first name, accurate role, defensible experience scope and
+  ONE differentiator that matters here. Distinguish total years from years
+  using a tool. Save other credentials and logistics for later.
+- By sentence two show what the person personally did at a named employer
+  that addresses the leading supported priority from the call or latest update.
+  Make the connection conversational, mentioning the actual speaker by first
+  name if unambiguous. If no speaker is established, let the project stand alone.
+  Never turn a manager request into a candidate claim.
+- Make the work understandable to someone outside the specialty. Name the
+  application or business process, what the candidate changed and the problem
+  it addressed. Give one concrete technical detail or documented outcome.
+  Explain a tool through its use. Split dense sentences. Avoid semicolons,
+  acronym inventories, date ranges, and appended 'this aligns with' clauses.
+- Add a second, distinct example if it strengthens the case. Include the most
+  relevant verified credential or degree where important. Preserve useful
+  confirmed logistics, endorsements or prior client work in natural language.
+  A completed rehire check alone never establishes eligibility.
+- Finish with a useful new fact, ideally the other project or client experience.
+  Read it aloud. Cut generic recaps and repeated benefits. Keep employer,
+  individual versus team ownership, timing and level of expertise accurate.
+  Orchestration is not proof of custom app development. Maintaining financial
+  calculations is not proof of designing statistical models. Never guess."""
+
+
+def _v110_msp_signals(text):
+    sentences=re.split(r'(?<=[.!?])\s+(?=[A-Z])',str(text or '').strip())
+    problems=[]
+    if any(len(s.split())>42 or (';' in s and len(s.split())>30) for s in sentences):
+        problems.append('split the long sentence into plain-English project and contribution sentences')
+    if sentences[0].count(',')>=4 or len(sentences[0].split())>35:
+        problems.append('lead with one role-specific differentiator and move secondary credentials later')
+    if re.search(r'\b(?:this is relevant to|aligns with \w+[’\']s emphasis on|complementing (?:his|her|their) (?:recent|broader)|bringing relevant|adds practical evidence|adds relevant background)\b',text,re.I):
+        problems.append('replace the scripted alignment or recap with a concrete employer example tied to the call')
+    return ['MSP comments quality: '+s+'.' for s in problems]
+
+
+def _v110_repair_improves(old,new):
+    # Grounding outranks readability. Fewer style flags cannot compensate
+    # for more evidence errors or a newly lost material credential.
+    def counts(errors):
+        hard=sum(fred_grounding_error_is_hard(e) for e in errors)
+        other=sum(not e.startswith('MSP comments quality:') and not fred_grounding_error_is_hard(e) for e in errors)
+        credential=sum(e.startswith('MSP comments quality:') and any(x in e for x in ('certification','graduate education')) for e in errors)
+        return hard,other,credential,len(errors)
+    return counts(new)<counts(old)
+
+
+def _v110_clean_empty_summary(path):
+    """Leave the Capital One manual-entry area editable without four empty bullet marks."""
+    doc=docx.Document(path)
+    for table in doc.tables:
+        if not table.rows or not table.cell(0,0).text.strip().upper().startswith('SUMMARY'):continue
+        for row in table.rows:
+            for cell in row.cells:
+                for p in cell.paragraphs:
+                    if p.text.strip() or p.style.name not in ('List Paragraph','List Bullet'):continue
+                    p.style=doc.styles['Normal']
+                    props=p._p.get_or_add_pPr()
+                    if props.numPr is not None:props.remove(props.numPr)
+        doc.save(path)
+        break
+
+
+def _v110_project_history(path,blocks,verify=False):
+    """Narrow ADUSA audit for PDF headers with a project after the role dates.
+    Match every employer, title, date range and ordered responsibility before
+    inserting any missing header suffix. Never infer an owner from keywords.
+    """
+    lines=[b['text'].strip() for b in blocks if b.get('text','').strip()]
+    merged=re.compile(r'(?i)(?<=[\d])\s+(projects?\s*:\s*\S.*)$|(?<=present)\s+(projects?\s*:\s*\S.*)$')
+    indexes=[j for j,t in enumerate(lines) if merged.search(t) and re.search(r'(?:19|20)\d\d\s*[-–—]',t)]
+    if not indexes:return {}
+    unresolved=dict(verified=False,projects=[merged.search(lines[i]).group().strip()[:200] for i in indexes])
+    starts=[j for j,t in enumerate(lines) if re.fullmatch(r'(?i)(?:professional |work |employment |relevant )?(?:experience|history)\s*:?',t)]
+    if len(starts)!=1 or starts[0]>=min(indexes):return unresolved
+    end=next((j for j in range(starts[0]+1,len(lines)) if re.fullmatch(r'(?i)(?:education|certifications?|skills|technical skills|security clearance|professional certifications)\s*:?',lines[j])),len(lines))
+    if max(indexes)>=end:return unresolved
+    doc=docx.Document(path)
+    ps=doc.paragraphs
+    norm=_v99_compare_text
+    def plain(t):return re.sub(r'\s+',' ',_strip_list_marker_only(t)).strip()
+    headings=[i for i,p in enumerate(ps[:-1]) if p.text.count('\t')==1 and _v97_dates_valid(p.text.split('\t')[1])]
+    if not headings:return unresolved
+    cursor=starts[0]+1
+    additions=[];count=0;handled=set()
+    for pos,i in enumerate(headings):
+        company,dates=map(str.strip,ps[i].text.split('\t'))
+        title=ps[i+1].text.strip()
+        if not (company and title and dates) or cursor>=end:return unresolved
+        candidates=[]
+        for span in (1,2,3):
+            j=cursor+span-1
+            if j>=end:break
+            segment=' '.join(lines[cursor:j+1])
+            match=merged.search(segment)
+            if match and (j not in indexes or not segment.endswith(merged.search(lines[j]).group())):continue
+            head=segment[:match.start()] if match else segment
+            if (re.match(re.escape(company)+r'(?=[,\s|])',head,re.I)
+                    and norm(head).endswith(norm(title)+norm(dates))
+                    and re.search(r'(?<!\w)'+re.escape(title)+r'(?=\s)',head,re.I)):
+                candidates.append((j,match.group().strip() if match else ''))
+        if len(candidates)!=1:return unresolved
+        j,project=candidates[0]
+        if project:handled.add(j)
+        cursor=j+1
+        stop=headings[pos+1] if pos+1<len(headings) else len(ps)
+        actual=[]
+        for p in ps[i+2:stop]:
+            if not p.text.strip():continue
+            if pos==len(headings)-1 and p.text.strip().casefold() in ('security clearance','certifications','education','skills'):break
+            actual.append(plain(p.text))
+        if project and (not actual or actual[0]!=plain(project)):
+            if verify or not actual or not ps[i+2].style.name.startswith('List'):return unresolved
+            if norm(project) in norm(' '.join(p.text for p in ps)):return unresolved
+            additions.append((i+2,company,project))
+        elif project:
+            actual.pop(0)
+        for t in actual:
+            if cursor>=end or plain(lines[cursor])!=t:return unresolved
+            cursor+=1
+        count+=len(actual)+bool(project)
+    if cursor!=end or handled!=set(indexes):return unresolved
+    restored=[]
+    if additions:
+        from copy import deepcopy
+        from io import BytesIO
+        for i,co,project in additions:
+            first=ps[i]
+            new=first.insert_paragraph_before()
+            if first._p.pPr is not None:new._p.append(deepcopy(first._p.pPr))
+            run=new.add_run(project)
+            if first.runs and first.runs[0]._r.rPr is not None:run._r.insert(0,deepcopy(first.runs[0]._r.rPr))
+            restored.append(dict(company=co,project=project))
+        buf=BytesIO();doc.save(buf)
+        if not _v110_project_history(BytesIO(buf.getvalue()),blocks,True).get('verified'):return unresolved
+        with open(path,'wb') as dest:dest.write(buf.getvalue())
+    return dict(verified=True,roles=len(headings),passages=count,restored=restored)
+
+def _v110_capital_list_roles(blocks):
+    """Only accept fully structured, two-line headers followed by real bullet lists."""
+    starts=[i for i,b in enumerate(blocks) if not b.get('is_list') and
+            (_v99_section_kind(b['text'])=='work' or re.fullmatch(r'(?i)work\s*:',b['text'].strip()))]
+    if len(starts)!=1:return []
+    i=starts[0]+1
+    roles=[]
+    while i<len(blocks):
+        first=blocks[i]['text'].strip()
+        if re.fullmatch(r'(?i)professional experience\s*\(continued\)',first):
+            i+=1
+            continue
+        if _v99_section_kind(first) in ('academic','technical','independent','credentials'):break
+        if i+1>=len(blocks) or blocks[i].get('is_list') or blocks[i+1].get('is_list'):return []
+        second=blocks[i+1]['text'].strip()
+        a=re.search(_FANNIE_RANGE_PATTERN,first,re.I)
+        b=re.search(_FANNIE_RANGE_PATTERN,second,re.I)
+        if a and not b and a.end()==len(first) and '|' not in first and first[:a.start()].strip():
+            co,title,dates=first[:a.start()].strip(),second,a.group()
+        elif b and not a and b.end()==len(second) and second[:b.start()].rstrip().endswith('|'):
+            co,title,dates=second[:b.start()].rstrip()[:-1].strip(),first,b.group()
+        elif b and b.span()==(0,len(second)) and first.count('|')==1:
+            title,co=map(str.strip,first.split('|'))
+            dates=second
+        else:return []
+        if not co or not title or len(co)>110 or len(title)>120 or not _v97_dates_valid(dates):return []
+        i+=2
+        bullets=[]
+        while i<len(blocks) and blocks[i].get('is_list'):
+            bullets.append(_strip_list_marker_only(blocks[i]['text']))
+            i+=1
+        if not bullets:return []
+        roles.append(dict(Company=co,Title=title,Dates=dates,Bullets=bullets))
+    return roles
+
+
+def _v110_question_text(p,key,value):
+    """Keep the original answer and all meaningful numbers. Strip only a
+    matching pasted ordinal when the Word template numbers that question."""
+    text=str(value or '').strip()
+    props=p._p.pPr
+    num=props.numPr if props is not None else None
+    if num is not None and num.numId is not None and num.numId.val:
+        return re.sub(r'^'+re.escape(key[1:])+r'[.)]\s+(?=\S)','',text,count=1)
+    return text
+
+
+st.markdown("""<style>
+[class*="st-key-rf110pick_"] [role="radiogroup"] {
+ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(86px,100%),1fr));
+ gap:0.4rem; max-width:620px;
+}
+[class*="st-key-rf110pick_"] [role="radiogroup"]:has(label:nth-of-type(13)) { max-width:650px; }
+[class*="st-key-rf110pick_"] [role="radiogroup"] label {
+ padding:0.3rem; border-radius:6px; border:1px solid rgba(120,140,165,0.4); margin:0;
+}
+[class*="st-key-rf110pick_"] [role="radiogroup"] label:has(input:checked) {
+ background:rgba(70,150,220,0.14); border-color:#4482be;
+}
+</style>""",unsafe_allow_html=True)
 st.markdown("""
 <div class="rf-banner">
     <h1>Resume Formatter</h1>
