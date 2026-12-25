@@ -1,4 +1,4 @@
-"""Convergenz read-only cross-submittal panel v1.0 for the v110 launcher.
+"""Convergenz read-only cross-submittal panel v1.1 for the v110 launcher.
 
 Only the shared job catalog is cached. Candidate state is local to the
 current Streamlit session. This module has no form, mail or generation API.
@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from datetime import datetime
 import hashlib
+import json
+import time
 from html import escape
 from io import BytesIO
 from pathlib import Path
@@ -18,7 +20,8 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-VERSION = "1.0"
+VERSION = "1.1"
+_REVIEW = "_xs_readonly_v13_review"
 _RESULTS = "_xs_readonly_v1_cards"
 _VNDLY = ("https://docs.google.com/spreadsheets/d/"
           "1yMQmqYRl_wa6ynXZrORCMOFwHRPwC2GVFKCTGzMfAe4/edit?gid=0")
@@ -154,8 +157,8 @@ def _search(upload, origin, name, read_docx, read_sheet, urls):
             excluded = sorted(xs.exclusion(snapshot["jobs"], [origin]))
         except ValueError:
             pass  # Closed, missing or manual posting. Disclose the uncertainty below.
-    groups = xs.search(snapshot, text, excluded=excluded, limit=5)
-    return dict(groups=groups, count=len(snapshot["index"]["keys"]), name=name,
+    groups = xs.search(snapshot, text, excluded=excluded, limit=xs.AI_LIMIT)
+    return dict(groups=groups, searched_at=time.monotonic(), count=len(snapshot["index"]["keys"]), name=name,
                 excluded=bool(excluded), chat=snapshot["chat_available"], engine=xs.VERSION,
                 time=datetime.now(ZoneInfo("America/New_York")).strftime("%b %d, %I:%M %p ET"))
 
@@ -217,7 +220,9 @@ def _copy_text(row, name):
     if row["possible_truncation"]:
         job += "\n\nCheck the original posting. The Bullhorn export may be incomplete."
     who = f"{name} | " if name else ""
-    summary = [who + header, row["why"]]
+    origin = "AI-assisted review" if row.get("analysis") else "Local comparison"
+    score = _score_label(row) + f" · weighted coverage across {len(row.get('coverage', []))} job signals"
+    summary = [who + header, score + " · " + origin, row["why"]]
     if row["experience"]:
         summary.append("Matching experience\n" + ", ".join(row["experience"]))
     summary.append("Confirm with the account manager\n" + "\n".join("- " + q for q in row["checks"]))
@@ -274,6 +279,13 @@ def _card(group, name, key):
                    f'<div style="margin:.22rem 0;font-size:1.25rem;font-weight:650">'
                    f'{esc(row["title"] or "Job title unavailable")}</div>'
                    f'<div style="font-size:.93rem">{esc(loc)}</div>{_chips(row["tags"], True)}')
+        unit_count = len(row.get("coverage", ()))
+        evidence_label = (f"Coverage across {unit_count} skills and tasks" if unit_count >= 4
+                          else f"Limited evidence · {unit_count} tracked " + ("item" if unit_count == 1 else "items"))
+        details += ('<div style="margin-top:.55rem;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">'
+                    '<strong style="padding:.24rem .62rem;border-radius:.5rem;background:#e5effb;color:#163f70">'
+                    + esc(_score_label(row)) + '</strong><span style="font-size:.88rem">' + esc(evidence_label)
+                    + (' · AI reviewed' if row.get("analysis") else ' · Local') + '</span></div>')
         if related:
             details += f'<div style="font-size:.9rem;margin-top:.35rem">Related IDs &nbsp; {esc(related)}</div>'
         details += ('<div style="margin-top:.8rem"><strong>Why this candidate fits</strong></div>'
@@ -290,6 +302,15 @@ def _card(group, name, key):
                 st.caption("The Bullhorn export may be incomplete. Check the original posting.")
             st.text(row["full_jd"] or "No job description in the source sheet.")
         with st.expander("View Matching Experience"):
+            review = row.get("analysis")
+            if review:
+                st.markdown("**Evidence cited in the AI review**")
+                st.caption("Manager excerpt" if review["source"]["source"] == "manager" else "Job excerpt")
+                st.text(review["source"]["text"])
+                st.caption("Cited work examples")
+                for q in review["quotes"]:
+                    st.text(q)
+            _coverage_details(row)
             st.caption("Original resume excerpts · Verify ownership, scope and duration.")
             for quote in row["evidence"]:
                 st.text(quote)
@@ -304,22 +325,154 @@ def _card(group, name, key):
         _actions(row, name, job_key + "_copy")
 
 
-def _render(info, token):
-    n = len(info["groups"])
+def _score_label(row):
+    n = row.get("match_score")
+    return "Match score unavailable" if n is None else f"{n}% match"
+
+
+def _coverage_details(row):
+    units = row.get("coverage", [])
+    if not units:
+        st.caption("Too few identifiable job signals to calculate coverage.")
+        return
+    st.markdown("**How the percentage is calculated**")
+    st.caption("The score measures weighted coverage of the skills and tasks the local engine found. "
+               "Manager and core task signals count 4×, priorities 3×, supporting skills 1× and "
+               "preferences ½×. Alternatives count once. This does not verify tenure, level, "
+               "work arrangement or eligibility, or predict an interview.")
+    for points, label in [(100, "Work examples · full credit"), (35, "Mentions · 35% credit"),
+                          (0, "No evidence identified · verify")]:
+        labels = [f'{v["label"]} ({v["weight"]}×)' for v in units if v["credit"] == points]
+        if labels:
+            st.caption(label)
+            st.text(" · ".join(labels))
+
+
+def _reviewed_group(group, pick):
+    """Annotate only the reviewed representative. Siblings keep their own local data."""
+    first = group[0]
+    if not pick or first["id"] != pick["id"]:
+        return group
+    checks = list(dict.fromkeys([pick["confirm"], *first["checks"]]))
+    return [dict(first, why=pick["why"], checks=checks[:3], analysis=pick), *group[1:]]
+
+
+def _ai_credentials():
+    try:
+        flag = st.secrets.get("CROSS_SUBMIT_AI_ENABLED", True)
+        if str(flag).strip().lower() in {"0", "off", "false", "no"}:
+            return None
+        return str(st.secrets.get("OPENAI_API_KEY") or "").strip()
+    except Exception:
+        return ""
+
+
+def _review_controls(info, token, context):
+    """No AI work outside an explicit button click. Reuse only this session's last review."""
+    import cross_submit as xs
+    key = _ai_credentials()
+    if key is None:
+        return None
+    if not key:
+        st.caption("Local results only. AI review needs OPENAI_API_KEY in Streamlit secrets.")
+        return None
+    s = st.session_state
+    packet = xs.review_packet(info["groups"], info["name"])
+    count = len(packet["refs"])
+    if not count:
+        st.caption("No suitable work excerpts for AI review. Local results are shown below.")
+        return None
+    review_id = xs.review_key(packet)
+    saved = s.get(_REVIEW) or {}
+    if saved.get("token") != token or saved.get("review_id") != review_id:
+        saved = {}
+    result = saved.get("result", {})
+    if "picks" not in result:
+        estimate = xs.estimate(packet)
+        unit = "job" if count == 1 else "jobs"
+        prefix = "Retry AI review" if result.get("error") else "Review with GPT-6 Luna"
+        st.caption(f"Optional AI review · {count} {unit} · One request · Estimated ${estimate['usd']:.5f}. "
+                   "Only selected resume and job excerpts go to OpenAI. Use with approved data only.")
+        if count < len(info["groups"]):
+            st.caption("Some jobs have too little usable evidence for AI review. They remain in local results.")
+        with st.expander("Preview the excerpts for AI review"):
+            st.caption("Contact details and the entered name are filtered where possible. Check the text for remaining sensitive details.")
+            st.code(json.dumps(packet["payload"], ensure_ascii=False, indent=2),
+                    language=None, wrap_lines=True, height=280)
+        control = st.empty()
+        if control.button(prefix, key="_xs_review_" + token + "_" + review_id):
+            active = _active(*context)
+            if not active or active[0] != token:
+                st.warning("The submission changed. Run a new local search.")
+                return None
+            if time.monotonic() - info["searched_at"] > 600:
+                st.warning("Refresh the local search before reviewing these jobs. No request was sent.")
+                return None
+            # Keep the session key independent of every formatter widget.
+            saved = dict(token=token, review_id=review_id, result={
+                "error": "The last request was interrupted. Check usage before retrying.", "usage": {}})
+            s[_REVIEW] = saved
+            with st.spinner("Reviewing work examples and job requirements..."):
+                result = xs.request_review(packet, key)
+            s[_REVIEW] = dict(saved, result=result)
+            if "picks" in result:
+                control.empty()
+    if result.get("error"):
+        st.warning(result["error"] + " Local results are available. A retry could incur another charge.")
+    if result.get("usage"):
+        u = result["usage"]
+        st.caption(f"Last review · {u['input_tokens']:,} input and {u['output_tokens']:,} output tokens "
+                   f"· Estimated standard cost ${u['usd']:.5f}")
+    if "picks" in result:
+        return result["picks"]
+    return None
+
+
+def _render(info, token, context):
+    groups = info["groups"]
+    n = len(groups)
     label = "opportunity" if n == 1 else "opportunities"
-    st.caption(f"{n} {label} to review across {info['count']} searchable jobs · "
-               f"{info['time']} · Local engine {info['engine']} · Sheet reads cached for 10 minutes")
+    st.caption(f"{n} local {label} across {info['count']} searchable jobs · "
+               f"{info['time']} · Local engine {info['engine']} · Sheets cached for 10 minutes")
     if not info["excluded"]:
         st.caption("The original job could not be identified in the index. Check for duplicate submissions.")
     if not info["chat"]:
         st.caption("Fieldglass activity was unavailable. Confirm any recent manager updates.")
     if not n:
-        st.info("No additional jobs met the matching threshold.")
+        st.info("No additional jobs met the matching threshold. No AI request was made.")
         return
-    st.caption("For internal review. Job details may contain rates or internal notes. "
-               "The match summary may include the candidate’s name.")
-    for i, group in enumerate(info["groups"]):
-        _card(group, info["name"], f"_xs_readonly_{token}_{i}")
+    picks = None
+    try:
+        picks = _review_controls(info, token, context)
+    except Exception:
+        # An optional review must never suppress the local candidates for consideration.
+        st.warning("AI review is unavailable. You can still review the local results.")
+    if picks is not None:
+        if picks:
+            st.caption("Luna highlighted " + str(len(picks)) + " for review. The AI order reflects project relevance. "
+                       "The percentage always measures local skill and task coverage.")
+        else:
+            st.info("Luna found no clear additional project fit. All local results remain available for your review.")
+    st.caption("Order also considers project relevance. Scores measure documented skills and tasks only. "
+               "Review the evidence before sharing internally. Copied text may include names or rates.")
+    if picks and st.toggle("Compare original local order", key="_xs_compare_" + token):
+        picks = None
+    by_id = {g[0]["id"]: g for g in groups}
+    highlighted = [i["id"] for i in picks] if picks else list(by_id)[:5]
+    notes = {i["id"]: i for i in picks or []}
+    remaining = [i for i in by_id if i not in highlighted]
+    if picks:
+        st.markdown("**AI review**")
+    else:
+        st.markdown("**Local matches**")
+    for jid in highlighted:
+        key = "_xs_readonly_" + token + "_" + hashlib.sha256(jid.encode()).hexdigest()[:16]
+        _card(_reviewed_group(by_id[jid], notes.get(jid)), info["name"], key)
+    if remaining and st.toggle(f"Show remaining local matches ({len(remaining)})",
+                                key="_xs_more_" + token + ("_ai" if picks else "_local")):
+        for jid in remaining:
+            key = "_xs_readonly_" + token + "_" + hashlib.sha256(jid.encode()).hexdigest()[:16]
+            _card(by_id[jid], info["name"], key)
 
 
 @st.fragment
@@ -329,7 +482,7 @@ def _panel(token, context, read_docx, read_sheet, urls):
         st.divider()
         clicked = st.button("Find Additional Open Jobs for This Candidate",
                             key="_xs_readonly_find_" + token)
-        st.caption("Optional local search · No extra AI charge. Searches the original resume only.")
+        st.caption("Local search is free and uses the original resume. AI review is optional and billed separately.")
         if clicked:
             s.pop(_RESULTS, None)
             active = _active(*context)
@@ -344,7 +497,7 @@ def _panel(token, context, read_docx, read_sheet, urls):
             s[_RESULTS] = dict(token=token, **info)
         info = s.get(_RESULTS)
         if info and info.get("token") == token:
-            _render(info, token)
+            _render(info, token, context)
     except Exception as exc:
         # This guard must also run on fragment-only reruns, outside the launcher.
         s.pop(_RESULTS, None)
@@ -362,5 +515,8 @@ def show(*, client, prefix, result_key, fingerprint, read_docx, read_sheet, bull
     old = st.session_state.get(_RESULTS)
     if old and (not active or old.get("token") != active[0]):
         st.session_state.pop(_RESULTS, None)
+    prior_review = st.session_state.get(_REVIEW)
+    if prior_review and (not active or prior_review.get("token") != active[0]):
+        st.session_state.pop(_REVIEW, None)
     if active:
         _panel(active[0], context, read_docx, read_sheet, (bullhorn, fieldglass, _VNDLY))
