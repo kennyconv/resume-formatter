@@ -1,4 +1,4 @@
-"""Convergenz cross-submittal engine v1.3. Read-only job discovery.
+"""Convergenz cross-submittal engine v1.3.1. Read-only job discovery.
 
 Local search needs no network. Only request_review() calls OpenAI on explicit request.
 A shared JobIndex holds job data only. Search results belong to the caller.
@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-VERSION = "1.3"
+VERSION = "1.3.1"
 TABS = {
     "bh": "Bullhorn Jobs",
     "fg": "Fannie Mae Jobs",
@@ -2438,7 +2438,7 @@ AI_MODEL = "gpt-6-luna"
 AI_LIMIT = 10
 AI_TAKE = 5
 AI_OUTPUT_LIMIT = 4000
-AI_VERSION = "1.0"
+AI_VERSION = "1.1"
 # USD / million tokens, standard service. Estimates are not billing receipts.
 _USD = dict(uncached=0.10, cached=0.01, write=0.125, output=0.50)
 
@@ -2467,12 +2467,12 @@ central. For example, generic Python or Spark work alone cannot establish buildi
 and integration experience alone cannot establish building custom Extend applications.
 Treat alternatives joined by OR as choices. A mention is a clue, never proof of delivery or duration.
 For each pick, cite one role requirement ID from that job and one or two of its allowed work evidence IDs,
-including at least one action. Evidence from another job is out of bounds. Describe the connection in 1-2
+including at least one action. Use exact IDs from that job only; put an action work ID first. Evidence from another job is out of bounds. Describe the connection in 1-2
 plain English sentences for an account manager using concrete work and the role's actual needs.
 Give one short specific question about the biggest remaining uncertainty. Missing evidence means unknown.
 Do not invent facts, numbers, employers or outcomes. Avoid generic praise and match percentages.
 Never copy contact details, names, sensitive traits, links or source identifiers into the prose.
-Write no more than 60 words of explanation and 26 words for the question. No markdown or semicolons."""
+Each prose field must be at least 12 characters. Write 1-2 short sentences (up to 60 words) and a specific question (up to 26 words). Keep the wording about technical work only, with no personnel, eligibility, compensation, or recruiting terminology. No markdown or semicolons."""
 
 
 def _compact(obj):
@@ -2573,20 +2573,28 @@ def _request(packet):
     keys = list(packet["refs"])
     if not keys or len(keys) > AI_LIMIT:
         raise SearchIssue("No suitable job excerpts for AI review.")
-    fields = {
-        "job": {"type": "string", "enum": keys},
-        "requirement": {"type": "string"},
-        "work": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2},
-        "why": {"type": "string"},
-        "confirm": {"type": "string"},
-    }
-    pick = dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
+    # Constrain IDs to each selected posting, rather than allowing arbitrary
+    # strings that can fail evidence validation even in valid JSON.
+    branches = []
+    for key in keys:
+        job = packet["payload"]["jobs"][key]
+        fields = {
+            "job": {"type": "string", "enum": [key]},
+            "requirement": {"type": "string", "enum": list(job["requirements"])},
+            "work": {"type": "array", "items": {"type": "string", "enum": job["work_ids"]},
+                     "minItems": 1, "maxItems": 2},
+            "why": {"type": "string", "minLength": 12, "maxLength": 580},
+            "confirm": {"type": "string", "minLength": 12, "maxLength": 280},
+        }
+        branches.append(dict(type="object", properties=fields, required=list(fields),
+                             additionalProperties=False))
     schema = dict(type="object", additionalProperties=False, required=["picks"],
-                  properties={"picks": dict(type="array", items=pick, maxItems=min(AI_TAKE, len(keys)))})
+                  properties={"picks": dict(type="array", items={"anyOf": branches},
+                                            maxItems=min(AI_TAKE, len(keys)))})
     kwargs = dict(model=AI_MODEL, instructions=_RULES, input=_compact(packet["payload"]),
                   reasoning={"effort": "low"}, store=False, max_output_tokens=AI_OUTPUT_LIMIT,
                   service_tier="default",
-                  text={"format": dict(type="json_schema", name="job_review_v1",
+                  text={"format": dict(type="json_schema", name="job_review_v2",
                                        schema=schema, strict=True)})
     if len(_compact(kwargs).encode("utf-8")) > 52000:
         raise SearchIssue("The review excerpts exceed the size limit. Local matches are still available.")
@@ -2621,55 +2629,132 @@ def _usage(response):
     return dict(input_tokens=inp, output_tokens=out, cached=cached, writes=writes, usd=usd)
 
 
-def _validate(packet, raw):
-    data = json.loads(raw)
+class ReviewValidationError(ValueError):
+    """Fixed reason codes; never embed model or candidate text."""
+    pass
+
+
+def _validate_item(packet, item, previous):
+    if not isinstance(item, dict) or set(item) != {"job", "work", "requirement", "why", "confirm"}:
+        raise ReviewValidationError("invalid_item_shape")
+    key = item["job"]
+    if not isinstance(key, str) or key not in packet["refs"]:
+        raise ReviewValidationError("unknown_job")
+    ref = packet["refs"][key]
+    if ref in previous:
+        raise ReviewValidationError("duplicate_job")
+    payload = packet["payload"]
+    job = payload["jobs"][key]
+    requirement = item["requirement"]
+    if not isinstance(requirement, str) or requirement not in job["requirements"]:
+        raise ReviewValidationError("unknown_requirement")
+    work = item["work"]
+    if not isinstance(work, list) or not 1 <= len(work) <= 2 or any(not isinstance(e, str) for e in work):
+        raise ReviewValidationError("invalid_work_list")
+    if len(work) != len(set(work)):
+        raise ReviewValidationError("duplicate_work")
+    if any(e not in job["work_ids"] or e not in payload["work"] for e in work):
+        raise ReviewValidationError("foreign_work_id")
+    if not any(payload["work"][e]["kind"] == "action" for e in work):
+        raise ReviewValidationError("missing_action_evidence")
+    why, question = item["why"], item["confirm"]
+    for field, value, limit in (("why", why, 580), ("confirm", question, 280)):
+        if not isinstance(value, str) or not 12 <= len(value.strip()) <= limit:
+            raise ReviewValidationError(field + "_invalid_length")
+        if _PRIVATE.search(value):
+            raise ReviewValidationError(field + "_restricted_content")
+        if _INSTRUCTION.search(value):
+            raise ReviewValidationError(field + "_instruction_content")
+        if re.search(r"(?i)\b(?:https?://|www\.|mailto:)|@|[<>]|\d+\s*%\s*match", value):
+            raise ReviewValidationError(field + "_unsafe_text")
+    return dict(id=ref, why=why.strip(), confirm=question.strip(),
+                source=job["requirements"][requirement],
+                quotes=[payload["work"][e]["text"] for e in work])
+
+
+def _validate_review(packet, raw):
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        raise ReviewValidationError("invalid_json") from None
+    if not isinstance(data, dict) or set(data) != {"picks"}:
+        raise ReviewValidationError("invalid_response_shape")
     picks = data["picks"]
     if not isinstance(picks, list) or len(picks) > min(AI_TAKE, len(packet["refs"])):
-        raise ValueError("Invalid review size")
-    payload = packet["payload"]
-    order = []
-    for item in picks:
-        key = item["job"]
-        ref = packet["refs"][key]
-        job = payload["jobs"][key]
-        work = item["work"]
-        if (ref in [i["id"] for i in order] or not isinstance(work, list)
-                or not 1 <= len(work) <= 2 or len(work) != len(set(work))
-                or any(e not in job["work_ids"] for e in work)
-                or not any(payload["work"][e]["kind"] == "action" for e in work)):
-            raise ValueError("Invalid evidence link")
-        source = job["requirements"][item["requirement"]]
-        why, question = item["why"], item["confirm"]
-        for value, limit in ((why, 580), (question, 280)):
-            if (not isinstance(value, str) or not 12 <= len(value.strip()) <= limit
-                    or _PRIVATE.search(value) or _INSTRUCTION.search(value)
-                    or re.search(r"(?i)\b(?:https?://|www\.|mailto:)|@|[<>]|\d+\s*%\s*match", value)):
-                raise ValueError("Unsuitable review text")
-        # Always display the original passages from our packet, never model quotes.
-        order.append(dict(id=ref, why=why.strip(), confirm=question.strip(),
-                          source=source, quotes=[payload["work"][e]["text"] for e in work]))
-    return order
+        raise ReviewValidationError("invalid_review_size")
+    order, rejected = [], []
+    # Preserve only individually valid matches, in Luna's original order.
+    # An invalid pick must never cause valid independent picks to be lost.
+    for index, item in enumerate(picks, 1):
+        try:
+            order.append(_validate_item(packet, item, {x["id"] for x in order}))
+        except ReviewValidationError as exc:
+            rejected.append(dict(position=index, reason=str(exc)))
+    return order, rejected, len(picks)
+
+
+def _validate(packet, raw):
+    """Strict helper retained for callers/tests requiring all picks to validate."""
+    picks, rejected, _ = _validate_review(packet, raw)
+    if rejected:
+        raise ReviewValidationError(rejected[0]["reason"])
+    return picks
+
+
+def _response_diagnostics(response):
+    status = getattr(response, "status", None)
+    reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
+    # Allow only known fixed service status/reason values, not remote messages.
+    return dict(response_status=status if status in {"completed", "incomplete", "failed", "cancelled", "queued", "in_progress"} else "unknown",
+                incomplete_reason=reason if reason in {"max_output_tokens", "content_filter"} else None,
+                refused=any(getattr(c, "type", None) == "refusal"
+                            for out in (getattr(response, "output", None) or [])
+                            for c in (getattr(out, "content", None) or [])))
 
 
 def request_review(packet, api_key):
-    """Only paid operation. Called on explicit UI action. Never store or log keys or prompts."""
+    """One explicit paid operation. No automatic retries or raw response logging."""
     if not api_key or not packet.get("refs"):
-        return dict(error="No API key or eligible excerpts.", usage={})
-    usage = {}
+        return dict(error="No API key or eligible excerpts.", usage={},
+                    diagnostics={"stage": "preflight", "reason": "missing_key_or_evidence"})
+    usage, diagnostics = {}, {}
+    stage = "build_request"
     try:
         from openai import OpenAI
         kwargs = _request(packet)
+        stage = "api_request"
         with OpenAI(api_key=api_key, max_retries=0, timeout=50.0) as client:
             response = client.responses.create(**kwargs)
+        stage = "response"
+        diagnostics = _response_diagnostics(response)
         usage = _usage(response)
-        if response.status != "completed" or not response.output_text:
-            raise ValueError("Incomplete review")
-        return dict(picks=_validate(packet, response.output_text), usage=usage)
+        if diagnostics["response_status"] != "completed":
+            raise ReviewValidationError("response_not_completed")
+        if diagnostics["refused"]:
+            raise ReviewValidationError("response_refused")
+        raw = response.output_text
+        if not raw or not raw.strip():
+            raise ReviewValidationError("no_output_text")
+        stage = "evidence_validation"
+        picks, rejected, count = _validate_review(packet, raw)
+        diagnostics.update(stage=stage, returned_picks=count, accepted_picks=len(picks), rejected_picks=rejected)
+        if count and not picks:
+            raise ReviewValidationError("all_picks_invalid")
+        diagnostics["reason"] = "partial_validation" if rejected else "validated"
+        return dict(picks=picks, usage=usage, diagnostics=diagnostics, partial=bool(rejected))
     except Exception as exc:
-        # Do not display remote responses which could contain candidate data or secrets.
         code = getattr(exc, "status_code", None)
+        reason = str(exc) if isinstance(exc, ReviewValidationError) else (
+            {"APITimeoutError": "api_timeout", "APIConnectionError": "api_connection",
+             "AuthenticationError": "authentication", "RateLimitError": "rate_limit",
+             "BadRequestError": "bad_request", "PermissionDeniedError": "permission",
+             "NotFoundError": "not_found", "InternalServerError": "server_error"}.get(
+                type(exc).__name__, "unexpected_error"))
+        diagnostics.update(stage=stage, reason=reason,
+                           http_status=code if isinstance(code, int) else None)
+        # Only fixed diagnostics are retained; do not expose raw API text or credentials.
         msg = {401: "Check the OpenAI key.", 403: "Check model permissions.",
                429: "The API is busy or the project limit was reached.",
                400: "Check the configured API model and response format."}.get(
                code, "A complete, validated review was unavailable.")
-        return dict(error=msg, usage=usage)
+        return dict(error=msg, usage=usage, diagnostics=diagnostics)

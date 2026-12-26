@@ -1,4 +1,4 @@
-"""Convergenz read-only cross-submittal panel v1.1.1 for the v110 launcher.
+"""Convergenz read-only cross-submittal panel v1.1.2 for the v110 launcher.
 
 Only the shared job catalog is cached. Candidate state is local to the
 current Streamlit session. This module has no formatter generation API. Separate search QA mail is opt-out.
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import hashlib
+import logging
 from collections import Counter
 from email.message import EmailMessage
 import smtplib
@@ -24,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 _REVIEW = "_xs_readonly_v13_review"
 _RESULTS = "_xs_readonly_v1_cards"
 _VNDLY = ("https://docs.google.com/spreadsheets/d/"
@@ -392,7 +393,7 @@ def _ai_credentials():
 # Cross-submittal QA only. Same approved mailbox as normal formatter QA.
 # Separate state, messages, and SMTP delivery; never call formatter generation.
 _QA = "_xs_readonly_qa_v1"
-_QA_SCHEMA = "1"
+_QA_SCHEMA = "2"
 
 
 def _qa_secret(name, default=""):
@@ -447,6 +448,7 @@ def _qa_ai_report(info, packet, result, *, status, attempt=None, review_id=None,
                   review_version=xs.AI_VERSION, reasoning_effort="low",
                   eligible_group_count=len(eligible), request_ref=review_id,
                   attempt=attempt, usage=result.get("usage", {}),
+                  diagnostics=result.get("diagnostics", {}),
                   packet=packet["payload"], references=packet["refs"],
                   token_budget={"max_output_tokens": xs.AI_OUTPUT_LIMIT},
                   estimate=xs.estimate(packet) if eligible else None,
@@ -474,8 +476,19 @@ def _qa_body(report):
         f"Search ID: {meta['search_id']} | {report['stage']} | {report['timestamp']}",
         f"Versions: Formatter {meta['formatter']} | Engine {report.get('engine_version', 'unknown')} | UI {meta['ui_version']}",
         f"Original upload: {meta['upload']['filename']}",
+        f"Search trigger: {meta.get('trigger', 'manual')}",
         f"Local search status: {local.get('status', 'unknown')}",
     ]
+    if report["stage"] == "ai":
+        state = ai.get("status", "unknown")
+        lines.insert(1, "AI RESULT: " + state.upper() +
+                     (" | LOCAL RESULTS ONLY; no validated AI matches." if state == "failed" else
+                      " | Only independently validated selections are shown." if state == "partial" else ""))
+        diagnostics = ai.get("diagnostics") or {}
+        if diagnostics:
+            lines.insert(2, f"Diagnostic: {diagnostics.get('stage', 'unknown')} / {diagnostics.get('reason', 'unknown')}")
+        if meta.get("previous_search_id"):
+            lines.insert(3, "Refreshed from search: " + meta["previous_search_id"])
     if local.get("error"):
         lines.append("Local search issue: " + local["error"])
     if local.get("status") == "completed":
@@ -507,6 +520,8 @@ def _qa_body(report):
             lines.append("Reused the existing session review; no new AI request for this search.")
         if ai.get("error"):
             lines.append("Review issue: " + ai["error"])
+        for rejected in (ai.get("diagnostics") or {}).get("rejected_picks", []):
+            lines.append(f"Discarded AI choice #{rejected['position']}: {rejected['reason']}")
         if ai.get("usage"):
             u = ai["usage"]
             lines.append(f"Usage: {u.get('input_tokens', 0)} input / {u.get('output_tokens', 0)} output tokens; estimated ${u.get('usd', 0):.6f}")
@@ -541,6 +556,11 @@ def _qa_send(report, filename):
         title = re.sub(r"[\r\n]+", " ", meta["candidate"] or "Candidate")[:120]
         client = re.sub(r"[\r\n]+", " ", meta["client"])[:80]
         stage = report["stage"].upper()
+        if stage == "AI":
+            status = (report.get("ai_review") or {}).get("status", "")
+            stage += {"failed": " FAILED", "partial": " PARTIAL", "completed": " SUCCESS"}.get(status, "")
+        elif (report.get("local") or {}).get("status") == "failed":
+            stage += " FAILED"
         msg["Subject"] = f"Cross-Submittal QA [{stage}] - {client} - {title} - {meta['search_id']}"
         msg.set_content(_qa_body(report))
         msg.add_attachment(_qa_bytes(report), maintype="application", subtype="json", filename=filename)
@@ -566,6 +586,8 @@ def _qa_publish(token, report):
     state["events"][event] = entry
     st.session_state[_QA] = state
     entry["delivery"] = _qa_send(report, filename)
+    if entry["delivery"] == "unconfirmed":
+        logging.getLogger(__name__).warning("Cross-submittal QA delivery unconfirmed; search %s event %s", state["search_id"], event)
     st.session_state[_QA] = state
 
 
@@ -583,7 +605,7 @@ def _qa_local(token, base, info=None, error=None):
             saved = st.session_state.get(_REVIEW) or {}
             if saved.get("token") == token and saved.get("review_id") == key and "picks" in saved.get("result", {}):
                 report["ai_review"] = _qa_ai_report(info, packet, saved["result"],
-                    status="completed (cached)", review_id=key, attempt=saved.get("attempt"), reused=True)
+                    status="partial (cached)" if saved["result"].get("partial") else "completed (cached)", review_id=key, attempt=saved.get("attempt"), reused=True)
                 report["ai_review"]["original_search_id"] = saved.get("search_id")
             else:
                 ai_key = _ai_credentials()
@@ -603,125 +625,143 @@ def _qa_review(token, info, packet, result, saved):
     local = dict(info, status="completed")
     local.pop("qa_run", None)
     local.pop("searched_at", None)
-    detail = _qa_ai_report(info, packet, result, status="completed" if "picks" in result else "failed",
+    detail = _qa_ai_report(info, packet, result, status=("partial" if result.get("partial") else "completed") if "picks" in result else "failed",
                            attempt=saved["attempt"], review_id=saved["review_id"])
     detail["seconds"] = saved.get("seconds")
     _qa_publish(token, dict(run=base, stage="ai", timestamp=_qa_now(), engine_version=xs.VERSION,
                            local=local, ai_review=detail))
 
 
+def _record_search(token, context, active, read_docx, read_sheet, urls, previous=None):
+    """A manual search or automatic stale-review refresh; one separate local QA per event."""
+    _, upload, confirmed = active
+    prefix = context[1]
+    origin = _selected_job(prefix)
+    name = _display_name(prefix, confirmed)
+    base = _qa_base(token, context, upload, name, origin)
+    base["trigger"] = "review_refresh" if previous else "manual"
+    if previous:
+        base["previous_search_id"] = previous["qa_run"]["search_id"]
+    try:
+        with st.spinner("Refreshing job matches..." if previous else "Checking open jobs across all clients..."):
+            info = _search(upload, origin, name, read_docx, read_sheet, urls)
+    except Exception as exc:
+        import cross_submit as xs
+        error = str(exc) if isinstance(exc, xs.SearchIssue) else "Additional job search failed."
+        try:
+            _qa_local(token, base, error=error)
+        except Exception:
+            logging.getLogger(__name__).warning("Cross-submittal local QA preparation failed.")
+        raise
+    result = dict(token=token, qa_run=base, **info)
+    st.session_state[_RESULTS] = result
+    try:
+        _qa_local(token, base, info)
+    except Exception:
+        logging.getLogger(__name__).warning("Cross-submittal local QA preparation failed.")
+    return result
+
+
 def _qa_downloads(token):
+    # Hidden in normal use. Owner may temporarily enable this via a Streamlit
+    # secret for troubleshooting; there is no recruiter-facing control.
+    if str(_qa_secret("CROSS_SUBMIT_QA_DEBUG_DOWNLOADS", False)).strip().casefold() not in {"1", "true", "yes", "on"}:
+        return
     state = st.session_state.get(_QA) or {}
     if state.get("token") != token or not state.get("events"):
         return
-    events = state["events"]
-    failed = any(e["delivery"] == "unconfirmed" for e in events.values())
-    if failed:
-        st.caption("Cross-submittal QA email delivery could not be confirmed. A report can be downloaded below.")
     with st.expander("Cross-submittal QA reports (internal)"):
-        for event, entry in events.items():
-            st.caption(f"{event.replace('-', ' ').title()} · Email {entry['delivery']}")
+        for event, entry in state["events"].items():
+            st.caption(f"{event.title()} · Email {entry['delivery']}")
             st.download_button("Download QA report", data=_qa_bytes(entry["report"]),
                                file_name=entry["filename"], mime="application/json",
                                key="_xs_qa_download_" + state["search_id"] + "_" + event,
                                on_click="ignore")
 
 
-def _review_controls(info, token, context):
-    """No AI work outside an explicit button click. Reuse only this session's last review."""
+def _review_controls(info, token, context, refresh):
+    """An explicit click may refresh an old catalog, then make at most one AI request."""
     import cross_submit as xs
     key = _ai_credentials()
-    if key is None:
-        return None
     if not key:
-        st.caption("Local results only. AI review needs OPENAI_API_KEY in Streamlit secrets.")
-        return None
+        return info, None
     s = st.session_state
     packet = xs.review_packet(info["groups"], info["name"])
-    count = len(packet["refs"])
-    if not count:
-        st.caption("No suitable work excerpts for AI review. Local results are shown below.")
-        return None
+    if not packet["refs"]:
+        return info, None
     review_id = xs.review_key(packet)
     saved = s.get(_REVIEW) or {}
     if saved.get("token") != token or saved.get("review_id") != review_id:
         saved = {}
     result = saved.get("result", {})
     if "picks" not in result:
-        estimate = xs.estimate(packet)
-        unit = "job" if count == 1 else "jobs"
         prefix = "Retry AI review" if result.get("error") else "Review with GPT-6 Luna"
-        st.caption(f"Optional AI review · {count} {unit} · One request · Estimated ${estimate['usd']:.5f}. "
-                   "Only selected resume and job excerpts go to OpenAI. Use with approved data only.")
-        if count < len(info["groups"]):
-            st.caption("Some jobs have too little usable evidence for AI review. They remain in local results.")
-        with st.expander("Preview the excerpts for AI review"):
-            st.caption("Contact details and the entered name are filtered where possible. Check the text for remaining sensitive details.")
-            st.code(json.dumps(packet["payload"], ensure_ascii=False, indent=2),
-                    language=None, wrap_lines=True, height=280)
         control = st.empty()
-        if control.button(prefix, key="_xs_review_" + token + "_" + review_id):
+        if control.button(prefix, key="_xs_review_" + token):
             active = _active(*context)
             if not active or active[0] != token:
                 st.warning("The submission changed. Run a new local search.")
-                return None
+                return info, None
             if time.monotonic() - info["searched_at"] > 600:
-                st.warning("Refresh the local search before reviewing these jobs. No request was sent.")
-                return None
-            # Keep the session key independent of every formatter widget.
-            attempt = int(saved.get("attempt", 0)) + 1 if saved.get("search_id") == info["qa_run"]["search_id"] else 1
-            saved = dict(token=token, review_id=review_id, search_id=info["qa_run"]["search_id"], attempt=attempt, result={
-                "error": "The last request was interrupted. Check usage before retrying.", "usage": {}})
-            s[_REVIEW] = saved
-            started = time.monotonic()
-            with st.spinner("Reviewing work examples and job requirements..."):
-                result = xs.request_review(packet, key)
-            saved["seconds"] = time.monotonic() - started
-            s[_REVIEW] = dict(saved, result=result)
-            try:
-                _qa_review(token, info, packet, result, saved)
-            except Exception:
-                st.caption("The cross-submittal QA report could not be prepared.")
+                try:
+                    info = refresh(active, info)
+                except Exception:
+                    st.warning("Job matches could not be refreshed. Your earlier matches are still available. Try again.")
+                    return info, None
+                packet = xs.review_packet(info["groups"], info["name"])
+                if not packet["refs"]:
+                    control.empty()
+                    return info, None
+                review_id = xs.review_key(packet)
+                saved = s.get(_REVIEW) or {}
+                if saved.get("token") != token or saved.get("review_id") != review_id:
+                    saved = {}
+                result = saved.get("result", {})
+            if "picks" not in result:
+                attempt = int(saved.get("attempt", 0)) + 1 if saved.get("search_id") == info["qa_run"]["search_id"] else 1
+                saved = dict(token=token, review_id=review_id, search_id=info["qa_run"]["search_id"], attempt=attempt, result={
+                    "error": "The last review was interrupted.", "usage": {}})
+                s[_REVIEW] = saved
+                started = time.monotonic()
+                with st.spinner("Reviewing work examples and job requirements..."):
+                    result = xs.request_review(packet, key)
+                saved["seconds"] = time.monotonic() - started
+                s[_REVIEW] = dict(saved, result=result)
+                try:
+                    _qa_review(token, info, packet, result, saved)
+                except Exception:
+                    logging.getLogger(__name__).warning("Cross-submittal AI QA preparation failed.")
             if "picks" in result:
                 control.empty()
     if result.get("error"):
-        st.warning(result["error"] + " Local results are available. A retry could incur another charge.")
-    if result.get("usage"):
-        u = result["usage"]
-        st.caption(f"Last review · {u['input_tokens']:,} input and {u['output_tokens']:,} output tokens "
-                   f"· Estimated standard cost ${u['usd']:.5f}")
+        st.warning("The AI review could not be completed. Your local matches are still available.")
     if "picks" in result:
-        return result["picks"]
-    return None
+        return info, result["picks"]
+    return info, None
 
 
-def _render(info, token, context):
+def _render(info, token, context, refresh):
+    picks = None
+    if info["groups"]:
+        try:
+            info, picks = _review_controls(info, token, context, refresh)
+        except Exception:
+            st.warning("AI review is unavailable. You can still review the local results.")
+            info = st.session_state.get(_RESULTS) or info
     groups = info["groups"]
-    n = len(groups)
-    label = "opportunity" if n == 1 else "opportunities"
-    st.caption(f"{n} local {label} across {info['count']} searchable jobs · "
-               f"{info['time']} · Local engine {info['engine']} · Sheets cached for 10 minutes")
     if not info["excluded"]:
         st.caption("The original job could not be identified in the index. Check for duplicate submissions.")
     if not info["chat"]:
         st.caption("Fieldglass activity was unavailable. Confirm any recent manager updates.")
-    if not n:
-        st.info("No additional jobs met the matching threshold. No AI request was made.")
+    if not groups:
+        st.info("No additional jobs met the matching threshold.")
         return
-    picks = None
-    try:
-        picks = _review_controls(info, token, context)
-    except Exception:
-        # An optional review must never suppress the local candidates for consideration.
-        st.warning("AI review is unavailable. You can still review the local results.")
     if picks is not None:
         if picks:
-            st.caption("Luna highlighted " + str(len(picks)) + " for review. The AI order reflects project relevance. "
-                       "The percentage always measures local skill and task coverage.")
+            st.caption(f"{len(picks)} matches highlighted by AI review.")
         else:
             st.info("Luna found no clear additional project fit. All local results remain available for your review.")
-    st.caption("Order also considers project relevance. Scores measure documented skills and tasks only. "
-               "Review the evidence before sharing internally. Copied text may include names or rates.")
+    st.caption("Match scores reflect documented skills and tasks, not a hiring probability. Review the evidence before sharing.")
     if picks and st.toggle("Compare original local order", key="_xs_compare_" + token):
         picks = None
     by_id = {g[0]["id"]: g for g in groups}
@@ -749,7 +789,6 @@ def _panel(token, context, read_docx, read_sheet, urls):
         st.divider()
         clicked = st.button("Find Additional Open Jobs for This Candidate",
                             key="_xs_readonly_find_" + token)
-        st.caption("Local search is free and uses the original resume. AI review is optional and billed separately.")
         if clicked:
             s.pop(_RESULTS, None)
             s.pop(_QA, None)
@@ -757,30 +796,11 @@ def _panel(token, context, read_docx, read_sheet, urls):
             if not active or active[0] != token:
                 st.warning("The original submission changed. Return to the current generated document.")
                 return
-            _, upload, confirmed = active
-            prefix = context[1]
-            origin = _selected_job(prefix)
-            name = _display_name(prefix, confirmed)
-            base = _qa_base(token, context, upload, name, origin)
-            try:
-                with st.spinner("Checking open jobs across all clients..."):
-                    info = _search(upload, origin, name, read_docx, read_sheet, urls)
-            except Exception as exc:
-                import cross_submit as xs
-                error = str(exc) if isinstance(exc, xs.SearchIssue) else "Additional job search failed."
-                try:
-                    _qa_local(token, base, error=error)
-                except Exception:
-                    st.caption("The cross-submittal QA report could not be prepared.")
-                raise
-            s[_RESULTS] = dict(token=token, qa_run=base, **info)
-            try:
-                _qa_local(token, base, info)
-            except Exception:
-                st.caption("The cross-submittal QA report could not be prepared.")
+            _record_search(token, context, active, read_docx, read_sheet, urls)
         info = s.get(_RESULTS)
         if info and info.get("token") == token:
-            _render(info, token, context)
+            _render(info, token, context,
+                    lambda active, prior: _record_search(token, context, active, read_docx, read_sheet, urls, prior))
     except Exception as exc:
         # This guard must also run on fragment-only reruns, outside the launcher.
         s.pop(_RESULTS, None)
