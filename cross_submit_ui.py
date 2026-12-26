@@ -1,12 +1,16 @@
-"""Convergenz read-only cross-submittal panel v1.1 for the v110 launcher.
+"""Convergenz read-only cross-submittal panel v1.1.1 for the v110 launcher.
 
 Only the shared job catalog is cached. Candidate state is local to the
-current Streamlit session. This module has no form, mail or generation API.
+current Streamlit session. This module has no formatter generation API. Separate search QA mail is opt-out.
 """
 from __future__ import annotations
 
 from datetime import datetime
 import hashlib
+from collections import Counter
+from email.message import EmailMessage
+import smtplib
+from uuid import uuid4
 import json
 import time
 from html import escape
@@ -20,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-VERSION = "1.1"
+VERSION = "1.1.1"
 _REVIEW = "_xs_readonly_v13_review"
 _RESULTS = "_xs_readonly_v1_cards"
 _VNDLY = ("https://docs.google.com/spreadsheets/d/"
@@ -125,6 +129,7 @@ def _job_index(engine_version, sheet_urls):
 
 def _search(upload, origin, name, read_docx, read_sheet, urls):
     import cross_submit as xs
+    started = time.monotonic()
     try:
         text = _original_text(upload, read_docx)
     except Exception:
@@ -158,7 +163,24 @@ def _search(upload, origin, name, read_docx, read_sheet, urls):
         except ValueError:
             pass  # Closed, missing or manual posting. Disclose the uncertainty below.
     groups = xs.search(snapshot, text, excluded=excluded, limit=xs.AI_LIMIT)
-    return dict(groups=groups, searched_at=time.monotonic(), count=len(snapshot["index"]["keys"]), name=name,
+    # Capture the actual family expansion used by search, not merely the selector's linked IDs.
+    skip = set()
+    for k in excluded:
+        try:
+            linked = {k} | set(xs.exclusion(snapshot["jobs"], [k]))
+        except ValueError:
+            linked = {k}
+        for item in linked:
+            skip.update(snapshot["families"].get(item, ()))
+    inventory = Counter(snapshot["jobs"][k]["client"] for k in snapshot["index"]["keys"])
+    return dict(seconds=time.monotonic()-started, extracted_text_chars=len(text),
+                extracted_text_sha256=hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest(),
+                selected_origin=origin or None, excluded_ids=sorted(skip),
+                catalog=dict(snapshot_id=snapshot["token"], asof=snapshot["asof"],
+                             total_records=len(snapshot["jobs"]), searchable_by_client=dict(inventory),
+                             index_delta=snapshot["delta"], projection_reused=snapshot["projection_reused"],
+                             sheet_rows={k: len(f) for k,f in zip(("bh","fg","vn"), frames)}),
+                groups=groups, searched_at=time.monotonic(), count=len(snapshot["index"]["keys"]), name=name,
                 excluded=bool(excluded), chat=snapshot["chat_available"], engine=xs.VERSION,
                 time=datetime.now(ZoneInfo("America/New_York")).strftime("%b %d, %I:%M %p ET"))
 
@@ -367,6 +389,244 @@ def _ai_credentials():
         return ""
 
 
+# Cross-submittal QA only. Same approved mailbox as normal formatter QA.
+# Separate state, messages, and SMTP delivery; never call formatter generation.
+_QA = "_xs_readonly_qa_v1"
+_QA_SCHEMA = "1"
+
+
+def _qa_secret(name, default=""):
+    try:
+        return st.secrets.get(name, default)
+    except Exception:
+        return default
+
+
+def _qa_config():
+    if str(_qa_secret("CROSS_SUBMIT_QA_EMAIL_ENABLED", True)).strip().casefold() in {
+            "0", "false", "no", "off", "disabled"}:
+        return None
+    sender = str(_qa_secret("FORMATTER_DIAGNOSTIC_EMAIL_SENDER",
+                            _qa_secret("FREDDIE_EMAIL_SENDER", "kennyconv@gmail.com")) or "").strip()
+    recipient = str(_qa_secret("CROSS_SUBMIT_QA_EMAIL_RECIPIENT",
+                               _qa_secret("FORMATTER_QA_EMAIL_RECIPIENT", "kennyconv@gmail.com")
+                               or "kennyconv@gmail.com") or "").strip()
+    password = str(_qa_secret("FORMATTER_DIAGNOSTIC_EMAIL_APP_PASSWORD",
+                              _qa_secret("FREDDIE_EMAIL_APP_PASSWORD", "")) or "").replace(" ", "").strip()
+    if not sender or not recipient or not password:
+        return None
+    return dict(sender=sender, recipient=recipient, password=password)
+
+
+def _qa_now():
+    return datetime.now(ZoneInfo("America/New_York")).isoformat(timespec="seconds")
+
+
+def _qa_base(token, context, upload, name, origin):
+    client, _, result_key, _ = context
+    s = st.session_state
+    if client == "Capital One":
+        record = (s.get("_v95_capital_pending") or {}).get("result") or {}
+    else:
+        record = s.get(result_key) or {}
+    raw = upload.getvalue()
+    return dict(schema_version=_QA_SCHEMA, formatter="v110", ui_version=VERSION,
+                search_id=uuid4().hex[:12], formatter_run_id=str(record.get("run_id") or ""),
+                started_at=_qa_now(), client=client, candidate=name,
+                selected_job=origin or None, upload={
+                    "filename": Path(upload.name).name, "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest()})
+
+
+def _qa_ai_report(info, packet, result, *, status, attempt=None, review_id=None, reused=False):
+    import cross_submit as xs
+    eligible = list(packet.get("refs", {}))
+    # Keep the actual redacted excerpts and internal job-reference mapping;
+    # never include credentials, full API responses, or the original upload.
+    detail = dict(status=status, cached_review=reused, model=xs.AI_MODEL,
+                  review_version=xs.AI_VERSION, reasoning_effort="low",
+                  eligible_group_count=len(eligible), request_ref=review_id,
+                  attempt=attempt, usage=result.get("usage", {}),
+                  packet=packet["payload"], references=packet["refs"],
+                  token_budget={"max_output_tokens": xs.AI_OUTPUT_LIMIT},
+                  estimate=xs.estimate(packet) if eligible else None,
+                  cost_note="USD estimate from token usage; not an invoice. Missing usage is not proof of zero charge.")
+    if "picks" in result:
+        detail["picks"] = result["picks"]
+        by_id = {g[0]["id"]: g for g in info["groups"]}
+        detail["highlighted_groups"] = [_reviewed_group(by_id[p["id"]], p)
+                                        for p in result["picks"] if p["id"] in by_id]
+        detail["remaining_local_ids"] = [k for k in by_id if k not in {p["id"] for p in result["picks"]}]
+    if result.get("error"):
+        detail["error"] = result["error"]
+    return detail
+
+
+def _qa_body(report):
+    meta = report["run"]
+    ai = report.get("ai_review") or {}
+    local = report.get("local") or {}
+    lines = [
+        "Cross-Submittal QA | Internal review only",
+        f"Candidate: {meta['candidate'] or 'Not entered'}",
+        f"Original submission: {meta['client']} | {meta['selected_job'] or 'Manual/unidentified requisition'}",
+        f"Formatter run ID: {meta['formatter_run_id']}",
+        f"Search ID: {meta['search_id']} | {report['stage']} | {report['timestamp']}",
+        f"Versions: Formatter {meta['formatter']} | Engine {report.get('engine_version', 'unknown')} | UI {meta['ui_version']}",
+        f"Original upload: {meta['upload']['filename']}",
+        f"Local search status: {local.get('status', 'unknown')}",
+    ]
+    if local.get("error"):
+        lines.append("Local search issue: " + local["error"])
+    if local.get("status") == "completed":
+        lines.extend([
+            f"Searchable jobs: {local['count']} | Groups returned: {len(local['groups'])}",
+            f"Original/sister IDs excluded: {', '.join(local.get('excluded_ids', [])) or 'None identified'}",
+            f"Fieldglass activity available: {local['chat']} | Local seconds: {local['seconds']:.3f}",
+            "Local API cost: $0.00",
+            "",
+            "LOCAL ORDER (all returned groups; the first five are shown initially):",
+        ])
+        for rank, group in enumerate(local["groups"], 1):
+            row = group[0]
+            lines.extend([
+                f"{rank}. {row['client']} | {row['title']} | {row['ids'] or row['id']} | {_score_label(row)}",
+                "    Location: " + " / ".join(filter(None, [row["location"], row["arrangement"]])),
+                "    Status: " + ("; ".join(row["tags"]) or "No additional badges"),
+                "    Why: " + row["why"],
+                "    Matching: " + ", ".join(row["experience"]),
+                "    Confirm: " + " | ".join(row["checks"]),
+            ])
+            if len(group) > 1 or row["related"]:
+                lines.append("    Related: " + " | ".join(row["related"] or [r["ids"] for r in group[1:]]))
+        if not local["groups"]:
+            lines.append("No additional jobs met the matching threshold.")
+    lines.extend(["", "AI REVIEW: " + ai.get("status", "not requested")])
+    if ai:
+        if ai.get("cached_review"):
+            lines.append("Reused the existing session review; no new AI request for this search.")
+        if ai.get("error"):
+            lines.append("Review issue: " + ai["error"])
+        if ai.get("usage"):
+            u = ai["usage"]
+            lines.append(f"Usage: {u.get('input_tokens', 0)} input / {u.get('output_tokens', 0)} output tokens; estimated ${u.get('usd', 0):.6f}")
+        if "picks" in ai:
+            for rank, group in enumerate(ai.get("highlighted_groups", []), 1):
+                row = group[0]
+                lines.extend([f"{rank}. {row['client']} | {row['title']} | {row['ids']} | {_score_label(row)}",
+                              "    Why: " + row["why"],
+                              "    Confirm: " + " | ".join(row["checks"])])
+            if not ai["picks"]:
+                lines.append("No clear additional project fit selected by Luna; local results remain available.")
+    lines.extend(["", "The attached JSON contains the original ranking, complete result cards, sibling options,",
+                  "weighted coverage and source evidence, and any AI review, excerpts and token usage.",
+                  "Match percentage is documented skill/task coverage, not a hiring probability.",
+                  "No original resume or credentials are reattached. Handle as confidential candidate/client data."])
+    return "\n".join(lines)
+
+
+def _qa_bytes(report):
+    return json.dumps(report, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+
+
+def _qa_send(report, filename):
+    config = _qa_config()
+    if config is None:
+        return "disabled or not configured"
+    try:
+        meta = report["run"]
+        msg = EmailMessage()
+        msg["From"], msg["To"] = config["sender"], config["recipient"]
+        # Header values come from recruiter inputs; strip all embedded newlines.
+        title = re.sub(r"[\r\n]+", " ", meta["candidate"] or "Candidate")[:120]
+        client = re.sub(r"[\r\n]+", " ", meta["client"])[:80]
+        stage = report["stage"].upper()
+        msg["Subject"] = f"Cross-Submittal QA [{stage}] - {client} - {title} - {meta['search_id']}"
+        msg.set_content(_qa_body(report))
+        msg.add_attachment(_qa_bytes(report), maintype="application", subtype="json", filename=filename)
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=12) as smtp:
+            smtp.login(config["sender"], config["password"])
+            refused = smtp.send_message(msg)
+        return "sent" if not refused else "unconfirmed"
+    except Exception:
+        # Failure is isolated and never re-sent on reruns. Use the fallback download.
+        return "unconfirmed"
+
+
+def _qa_publish(token, report):
+    # Mark each explicit event before attempting SMTP; rerenders never send.
+    state = st.session_state.get(_QA) or {}
+    if state.get("token") != token or state.get("search_id") != report["run"]["search_id"]:
+        state = dict(token=token, search_id=report["run"]["search_id"], events={})
+    event = report["stage"] + (f"-{report['ai_review']['attempt']}" if report["stage"] == "ai" else "")
+    if event in state["events"]:
+        return
+    filename = f"Cross_Submittal_QA_{state['search_id']}_{event}.json"
+    entry = dict(report=report, filename=filename, delivery="unconfirmed")
+    state["events"][event] = entry
+    st.session_state[_QA] = state
+    entry["delivery"] = _qa_send(report, filename)
+    st.session_state[_QA] = state
+
+
+def _qa_local(token, base, info=None, error=None):
+    import cross_submit as xs
+    report = dict(run=base, stage="local", timestamp=_qa_now(), engine_version=xs.VERSION,
+                  local=dict(info or {}, status="completed" if info is not None else "failed"))
+    report["local"].pop("searched_at", None)
+    if error:
+        report["local"]["error"] = error
+    if info is not None:
+        try:
+            packet = xs.review_packet(info["groups"], info["name"])
+            key = xs.review_key(packet)
+            saved = st.session_state.get(_REVIEW) or {}
+            if saved.get("token") == token and saved.get("review_id") == key and "picks" in saved.get("result", {}):
+                report["ai_review"] = _qa_ai_report(info, packet, saved["result"],
+                    status="completed (cached)", review_id=key, attempt=saved.get("attempt"), reused=True)
+                report["ai_review"]["original_search_id"] = saved.get("search_id")
+            else:
+                ai_key = _ai_credentials()
+                status = ("disabled" if ai_key is None else "key unavailable" if not ai_key else
+                          "no eligible excerpts" if not packet["refs"] else "not requested")
+                report["ai_review"] = dict(status=status, model=xs.AI_MODEL,
+                    eligible_group_count=len(packet["refs"]),
+                    estimate=xs.estimate(packet) if packet["refs"] else None)
+        except Exception:
+            report["ai_review"] = dict(status="preview unavailable")
+    _qa_publish(token, report)
+
+
+def _qa_review(token, info, packet, result, saved):
+    import cross_submit as xs
+    base = info["qa_run"]
+    local = dict(info, status="completed")
+    local.pop("qa_run", None)
+    local.pop("searched_at", None)
+    detail = _qa_ai_report(info, packet, result, status="completed" if "picks" in result else "failed",
+                           attempt=saved["attempt"], review_id=saved["review_id"])
+    detail["seconds"] = saved.get("seconds")
+    _qa_publish(token, dict(run=base, stage="ai", timestamp=_qa_now(), engine_version=xs.VERSION,
+                           local=local, ai_review=detail))
+
+
+def _qa_downloads(token):
+    state = st.session_state.get(_QA) or {}
+    if state.get("token") != token or not state.get("events"):
+        return
+    events = state["events"]
+    failed = any(e["delivery"] == "unconfirmed" for e in events.values())
+    if failed:
+        st.caption("Cross-submittal QA email delivery could not be confirmed. A report can be downloaded below.")
+    with st.expander("Cross-submittal QA reports (internal)"):
+        for event, entry in events.items():
+            st.caption(f"{event.replace('-', ' ').title()} · Email {entry['delivery']}")
+            st.download_button("Download QA report", data=_qa_bytes(entry["report"]),
+                               file_name=entry["filename"], mime="application/json",
+                               key="_xs_qa_download_" + state["search_id"] + "_" + event,
+                               on_click="ignore")
+
+
 def _review_controls(info, token, context):
     """No AI work outside an explicit button click. Reuse only this session's last review."""
     import cross_submit as xs
@@ -409,12 +669,19 @@ def _review_controls(info, token, context):
                 st.warning("Refresh the local search before reviewing these jobs. No request was sent.")
                 return None
             # Keep the session key independent of every formatter widget.
-            saved = dict(token=token, review_id=review_id, result={
+            attempt = int(saved.get("attempt", 0)) + 1 if saved.get("search_id") == info["qa_run"]["search_id"] else 1
+            saved = dict(token=token, review_id=review_id, search_id=info["qa_run"]["search_id"], attempt=attempt, result={
                 "error": "The last request was interrupted. Check usage before retrying.", "usage": {}})
             s[_REVIEW] = saved
+            started = time.monotonic()
             with st.spinner("Reviewing work examples and job requirements..."):
                 result = xs.request_review(packet, key)
+            saved["seconds"] = time.monotonic() - started
             s[_REVIEW] = dict(saved, result=result)
+            try:
+                _qa_review(token, info, packet, result, saved)
+            except Exception:
+                st.caption("The cross-submittal QA report could not be prepared.")
             if "picks" in result:
                 control.empty()
     if result.get("error"):
@@ -485,16 +752,32 @@ def _panel(token, context, read_docx, read_sheet, urls):
         st.caption("Local search is free and uses the original resume. AI review is optional and billed separately.")
         if clicked:
             s.pop(_RESULTS, None)
+            s.pop(_QA, None)
             active = _active(*context)
             if not active or active[0] != token:
                 st.warning("The original submission changed. Return to the current generated document.")
                 return
             _, upload, confirmed = active
             prefix = context[1]
-            with st.spinner("Checking open jobs across all clients..."):
-                info = _search(upload, _selected_job(prefix), _display_name(prefix, confirmed),
-                               read_docx, read_sheet, urls)
-            s[_RESULTS] = dict(token=token, **info)
+            origin = _selected_job(prefix)
+            name = _display_name(prefix, confirmed)
+            base = _qa_base(token, context, upload, name, origin)
+            try:
+                with st.spinner("Checking open jobs across all clients..."):
+                    info = _search(upload, origin, name, read_docx, read_sheet, urls)
+            except Exception as exc:
+                import cross_submit as xs
+                error = str(exc) if isinstance(exc, xs.SearchIssue) else "Additional job search failed."
+                try:
+                    _qa_local(token, base, error=error)
+                except Exception:
+                    st.caption("The cross-submittal QA report could not be prepared.")
+                raise
+            s[_RESULTS] = dict(token=token, qa_run=base, **info)
+            try:
+                _qa_local(token, base, info)
+            except Exception:
+                st.caption("The cross-submittal QA report could not be prepared.")
         info = s.get(_RESULTS)
         if info and info.get("token") == token:
             _render(info, token, context)
@@ -507,6 +790,11 @@ def _panel(token, context, read_docx, read_sheet, urls):
             st.warning(str(exc))
         else:
             st.warning("Additional job search is unavailable. Check the search files and Google Sheets access, then retry. Your generated document is unchanged.")
+    # Report downloads are optional and do not regenerate a document or call an API.
+    try:
+        _qa_downloads(token)
+    except Exception:
+        pass
 
 
 def show(*, client, prefix, result_key, fingerprint, read_docx, read_sheet, bullhorn, fieldglass):
@@ -518,5 +806,8 @@ def show(*, client, prefix, result_key, fingerprint, read_docx, read_sheet, bull
     prior_review = st.session_state.get(_REVIEW)
     if prior_review and (not active or prior_review.get("token") != active[0]):
         st.session_state.pop(_REVIEW, None)
+    prior_qa = st.session_state.get(_QA)
+    if prior_qa and (not active or prior_qa.get("token") != active[0]):
+        st.session_state.pop(_QA, None)
     if active:
         _panel(active[0], context, read_docx, read_sheet, (bullhorn, fieldglass, _VNDLY))
