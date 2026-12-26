@@ -1,4 +1,4 @@
-"""Convergenz read-only cross-submittal panel v1.1.2 for the v110 launcher.
+"""Convergenz read-only cross-submittal panel v1.2 for the v111 launcher.
 
 Only the shared job catalog is cached. Candidate state is local to the
 current Streamlit session. This module has no formatter generation API. Separate search QA mail is opt-out.
@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-VERSION = "1.1.2"
+VERSION = "1.2"
 _REVIEW = "_xs_readonly_v13_review"
 _RESULTS = "_xs_readonly_v1_cards"
 _VNDLY = ("https://docs.google.com/spreadsheets/d/"
@@ -33,36 +33,29 @@ _VNDLY = ("https://docs.google.com/spreadsheets/d/"
 
 
 def _active(client, prefix, result_key, fingerprint):
-    """Read the v110 completion marker. Do not infer readiness from an uploaded file."""
-    s = st.session_state
-    if not prefix or not s.get("password_correct"):
-        return None
-    upload = s.get(prefix + "_res")
-    if upload is None:
-        return None
-    if client == "Capital One":
-        pending = s.get("_v95_capital_pending") or {}
-        result = pending.get("result") or {}
-        if not result.get("pdf") or pending.get("run_id") != result.get("run_id"):
-            return None
-        saved = pending.get("fingerprint")
+    """Read only the v111 source-processing contract, NOT download readiness."""
+    s=st.session_state
+    if not prefix or not s.get("password_correct"):return None
+    upload=s.get(prefix+"_res")
+    if upload is None:return None
+    if client=="Capital One":
+        record=s.get("_v95_capital_pending") or {}
+        result=record.get("result") or {}
+        if result and (result.get("run_id")!=record.get("run_id") or result.get("client")!=client):return None
+        # Successful preprocessing/mapping is enough for optional search,
+        # regardless of pending skill answers or an outstanding PDF conversion.
+        if not record.get("mapping") or not record.get("raw_text"):return None
     else:
-        result = s.get(result_key) or {}
-        saved = result.get("fingerprint")
-    if result.get("client") != client or not result.get("data") or not result.get("run_id"):
-        return None
-    # v110 stamps this after the education, skill and matrix gates. Mail failures
-    # do not change whether a document was generated. Preserve the download gate.
-    state = (result.get("delivery") or {}).get("state") or {}
-    review = (state.get("v86_qa_details") or {}).get("v109_delivery_review") or {}
-    if review.get("required") != 0 or review.get("status") not in {
-            "no_visible_review_items", "review_pending"}:
-        return None
-    if not saved or saved != fingerprint(client, upload):
-        return None
-    run = str(result["run_id"])
-    token = hashlib.sha256((client + "|" + run + "|" + saved).encode()).hexdigest()
-    return token, upload, result.get("confirmed_name", "")
+        record=s.get(result_key) or {}
+        result=record
+        if result.get("client")!=client or not result.get("data"):return None
+    marker=record.get("search_ready") or {}
+    saved=record.get("fingerprint")
+    run=str(record.get("run_id") or "")
+    if not run or not saved or marker!={"version":1,"client":client,"run_id":run,"source_fingerprint":saved,"processed":True}:return None
+    if saved!=fingerprint(client,upload):return None
+    token=hashlib.sha256((client+"|"+run+"|"+saved).encode()).hexdigest()
+    return token,upload,result.get("confirmed_name","")
 
 
 def _selected_job(prefix):
@@ -163,7 +156,8 @@ def _search(upload, origin, name, read_docx, read_sheet, urls):
             excluded = sorted(xs.exclusion(snapshot["jobs"], [origin]))
         except ValueError:
             pass  # Closed, missing or manual posting. Disclose the uncertainty below.
-    groups = xs.search(snapshot, text, excluded=excluded, limit=xs.AI_LIMIT)
+    diagnostics={}
+    groups = xs.search(snapshot, text, excluded=excluded, limit=xs.AI_LIMIT,diagnostics=diagnostics)
     # Capture the actual family expansion used by search, not merely the selector's linked IDs.
     skip = set()
     for k in excluded:
@@ -181,7 +175,7 @@ def _search(upload, origin, name, read_docx, read_sheet, urls):
                              total_records=len(snapshot["jobs"]), searchable_by_client=dict(inventory),
                              index_delta=snapshot["delta"], projection_reused=snapshot["projection_reused"],
                              sheet_rows={k: len(f) for k,f in zip(("bh","fg","vn"), frames)}),
-                groups=groups, searched_at=time.monotonic(), count=len(snapshot["index"]["keys"]), name=name,
+                groups=groups, matching_diagnostics=diagnostics, searched_at=time.monotonic(), count=len(snapshot["index"]["keys"]), name=name,
                 excluded=bool(excluded), chat=snapshot["chat_available"], engine=xs.VERSION,
                 time=datetime.now(ZoneInfo("America/New_York")).strftime("%b %d, %I:%M %p ET"))
 
@@ -244,7 +238,7 @@ def _copy_text(row, name):
         job += "\n\nCheck the original posting. The Bullhorn export may be incomplete."
     who = f"{name} | " if name else ""
     origin = "AI-assisted review" if row.get("analysis") else "Local comparison"
-    score = _score_label(row) + f" · weighted coverage across {len(row.get('coverage', []))} job signals"
+    score = _score_label(row) + " · " + row.get("fit",{}).get("level","Review fit and gaps")
     summary = [who + header, score + " · " + origin, row["why"]]
     if row["experience"]:
         summary.append("Matching experience\n" + ", ".join(row["experience"]))
@@ -302,13 +296,16 @@ def _card(group, name, key):
                    f'<div style="margin:.22rem 0;font-size:1.25rem;font-weight:650">'
                    f'{esc(row["title"] or "Job title unavailable")}</div>'
                    f'<div style="font-size:.93rem">{esc(loc)}</div>{_chips(row["tags"], True)}')
-        unit_count = len(row.get("coverage", ()))
-        evidence_label = (f"Coverage across {unit_count} skills and tasks" if unit_count >= 4
-                          else f"Limited evidence · {unit_count} tracked " + ("item" if unit_count == 1 else "items"))
+        fit=row.get("fit",{})
+        label=fit.get("level","Review fit and gaps")
+        if fit.get("confidence")=="limited":
+            label += " · limited evidence"
         details += ('<div style="margin-top:.55rem;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">'
                     '<strong style="padding:.24rem .62rem;border-radius:.5rem;background:#e5effb;color:#163f70">'
-                    + esc(_score_label(row)) + '</strong><span style="font-size:.88rem">' + esc(evidence_label)
+                    + esc(_score_label(row)) + '</strong><span style="font-size:.88rem">' + esc(label)
                     + (' · AI reviewed' if row.get("analysis") else ' · Local') + '</span></div>')
+        if row.get("availability")=="Confirm with account manager":
+            details += '<div style="font-size:.9rem;margin-top:.3rem;color:#87530a">Confirm current submission availability with the account manager.</div>'
         if related:
             details += f'<div style="font-size:.9rem;margin-top:.35rem">Related IDs &nbsp; {esc(related)}</div>'
         details += ('<div style="margin-top:.8rem"><strong>Why this candidate fits</strong></div>'
@@ -335,8 +332,13 @@ def _card(group, name, key):
                     st.text(q)
             _coverage_details(row)
             st.caption("Original resume excerpts · Verify ownership, scope and duration.")
-            for quote in row["evidence"]:
-                st.text(quote)
+            for e in row.get("source_evidence",[]):
+                scope=e.get("scope",{})
+                context=" · ".join(str(x) for x in (scope.get("section"),scope.get("role"),scope.get("last_used_context"),e.get("capacity")) if x and x!="unknown")
+                if context:st.caption(context)
+                st.text(e["quote"])
+            if not row.get("source_evidence"):
+                for quote in row["evidence"]:st.text(quote)
             if not row["evidence"]:
                 st.text("No separate excerpts available. Review the original resume.")
             for label, field in [("Supplier call", "manager_excerpt"), ("Job update", "update")]:
@@ -350,34 +352,36 @@ def _card(group, name, key):
 
 def _score_label(row):
     n = row.get("match_score")
-    return "Match score unavailable" if n is None else f"{n}% match"
+    return "Fit score unavailable" if n is None else f"{n}% documented fit"
 
 
 def _coverage_details(row):
-    units = row.get("coverage", [])
-    if not units:
-        st.caption("Too few identifiable job signals to calculate coverage.")
-        return
-    st.markdown("**How the percentage is calculated**")
-    st.caption("The score measures weighted coverage of the skills and tasks the local engine found. "
-               "Manager and core task signals count 4×, priorities 3×, supporting skills 1× and "
-               "preferences ½×. Alternatives count once. This does not verify tenure, level, "
-               "work arrangement or eligibility, or predict an interview.")
-    for points, label in [(100, "Work examples · full credit"), (35, "Mentions · 35% credit"),
-                          (0, "No evidence identified · verify")]:
-        labels = [f'{v["label"]} ({v["weight"]}×)' for v in units if v["credit"] == points]
-        if labels:
-            st.caption(label)
-            st.text(" · ".join(labels))
+    units=row.get("coverage",[])
+    fit=row.get("fit",{})
+    if not units:return
+    st.markdown("**Documented fit breakdown**")
+    st.caption("Job-related evidence only. The score does not predict hiring or verify exact skill tenure. Unknown details require confirmation.")
+    labels={"core_role":"Role and responsibilities","essentials":"Essential skills","hands_on":"Hands-on evidence","relevance":"Relevant dated work","preferred":"Preferred skills"}
+    for k,v in fit.get("components",{}).items():
+        st.text(f"{labels.get(k,k)}: {v:.0f}/100 · {fit.get('weights',{}).get(k,0)}% weight")
+    for cap in fit.get("caps",[]):st.caption(cap["reason"])
+    for a in fit.get("review_requirements",[]):
+        st.text(f"{a['status'].title()}: {a['text']}")
+    if fit.get("joint_gaps"):st.text("Combined project experience to confirm: "+"; ".join(fit["joint_gaps"]))
 
+def _reviewed_group(group,pick):
+    """Only modify the reviewed representative, never its sister postings."""
+    first=group[0]
+    if not pick or first["id"]!=pick["id"]:return group
+    import cross_submit as xs
+    fit=xs.review_fit(first,pick)
+    checks=list(dict.fromkeys([pick["confirm"],*first["checks"][:1],first["checks"][-1]]))
+    return [dict(first,why=pick["why"],checks=checks[:3],analysis=pick,fit=fit,match_score=fit.get("score",first.get("match_score"))),*group[1:]]
 
-def _reviewed_group(group, pick):
-    """Annotate only the reviewed representative. Siblings keep their own local data."""
-    first = group[0]
-    if not pick or first["id"] != pick["id"]:
-        return group
-    checks = list(dict.fromkeys([pick["confirm"], *first["checks"]]))
-    return [dict(first, why=pick["why"], checks=checks[:3], analysis=pick), *group[1:]]
+def _reviewed_order(groups,picks):
+    by_id={g[0]["id"]:g for g in groups}
+    reviewed=[_reviewed_group(by_id[p["id"]],p) for p in picks if p["id"] in by_id]
+    return sorted(reviewed,key=lambda g:-(g[0].get("match_score") if g[0].get("match_score") is not None else -1))
 
 
 def _ai_credentials():
@@ -393,7 +397,7 @@ def _ai_credentials():
 # Cross-submittal QA only. Same approved mailbox as normal formatter QA.
 # Separate state, messages, and SMTP delivery; never call formatter generation.
 _QA = "_xs_readonly_qa_v1"
-_QA_SCHEMA = "2"
+_QA_SCHEMA = "3"
 
 
 def _qa_secret(name, default=""):
@@ -427,11 +431,11 @@ def _qa_base(token, context, upload, name, origin):
     client, _, result_key, _ = context
     s = st.session_state
     if client == "Capital One":
-        record = (s.get("_v95_capital_pending") or {}).get("result") or {}
+        record = s.get("_v95_capital_pending") or {}
     else:
         record = s.get(result_key) or {}
     raw = upload.getvalue()
-    return dict(schema_version=_QA_SCHEMA, formatter="v110", ui_version=VERSION,
+    return dict(schema_version=_QA_SCHEMA, formatter="v111", ui_version=VERSION,
                 search_id=uuid4().hex[:12], formatter_run_id=str(record.get("run_id") or ""),
                 started_at=_qa_now(), client=client, candidate=name,
                 selected_job=origin or None, upload={
@@ -456,8 +460,7 @@ def _qa_ai_report(info, packet, result, *, status, attempt=None, review_id=None,
     if "picks" in result:
         detail["picks"] = result["picks"]
         by_id = {g[0]["id"]: g for g in info["groups"]}
-        detail["highlighted_groups"] = [_reviewed_group(by_id[p["id"]], p)
-                                        for p in result["picks"] if p["id"] in by_id]
+        detail["highlighted_groups"] = _reviewed_order(info["groups"], result["picks"])
         detail["remaining_local_ids"] = [k for k in by_id if k not in {p["id"] for p in result["picks"]}]
     if result.get("error"):
         detail["error"] = result["error"]
@@ -508,6 +511,10 @@ def _qa_body(report):
                 "    Status: " + ("; ".join(row["tags"]) or "No additional badges"),
                 "    Why: " + row["why"],
                 "    Matching: " + ", ".join(row["experience"]),
+                "    Fit: "+str(row.get("fit",{}).get("components",{})),
+                "    Original hybrid rank: "+str(row.get("local_rank_before","?"))+
+                " | Role alignment: "+str(row.get("fit",{}).get("alignment","unknown")),
+                "    Gaps: "+", ".join(row.get("fit",{}).get("gaps",[])+row.get("fit",{}).get("joint_gaps",[])),
                 "    Confirm: " + " | ".join(row["checks"]),
             ])
             if len(group) > 1 or row["related"]:
@@ -530,12 +537,14 @@ def _qa_body(report):
                 row = group[0]
                 lines.extend([f"{rank}. {row['client']} | {row['title']} | {row['ids']} | {_score_label(row)}",
                               "    Why: " + row["why"],
+                              "    AI reviewed fit breakdown: "+str(row.get("fit",{}).get("components",{})),
+                              "    Requirement review: "+", ".join(a["requirement"]+"="+a["status"] for a in row.get("fit",{}).get("review_requirements",[])),
                               "    Confirm: " + " | ".join(row["checks"])])
             if not ai["picks"]:
                 lines.append("No clear additional project fit selected by Luna; local results remain available.")
     lines.extend(["", "The attached JSON contains the original ranking, complete result cards, sibling options,",
                   "weighted coverage and source evidence, and any AI review, excerpts and token usage.",
-                  "Match percentage is documented skill/task coverage, not a hiring probability.",
+                  "Match percentage is documented role/skill/project fit, not a hiring probability.",
                   "No original resume or credentials are reattached. Handle as confidential candidate/client data."])
     return "\n".join(lines)
 
@@ -761,25 +770,28 @@ def _render(info, token, context, refresh):
             st.caption(f"{len(picks)} matches highlighted by AI review.")
         else:
             st.info("Luna found no clear additional project fit. All local results remain available for your review.")
-    st.caption("Match scores reflect documented skills and tasks, not a hiring probability. Review the evidence before sharing.")
-    if picks and st.toggle("Compare original local order", key="_xs_compare_" + token):
-        picks = None
-    by_id = {g[0]["id"]: g for g in groups}
-    highlighted = [i["id"] for i in picks] if picks else list(by_id)[:5]
-    notes = {i["id"]: i for i in picks or []}
-    remaining = [i for i in by_id if i not in highlighted]
-    if picks:
-        st.markdown("**AI review**")
+    st.caption("Scores describe documented fit. Review the evidence and confirm outstanding requirements.")
+    if picks is not None and st.toggle("Compare original local order", key="_xs_compare_" + token):
+        picks=None
+    if picks is not None:
+        highlighted=_reviewed_order(groups,picks)
+        selected={g[0]["id"] for g in highlighted}
+        remaining=[g for g in groups if g[0]["id"] not in selected]
+        if highlighted:st.markdown("**AI-reviewed opportunities**")
     else:
-        st.markdown("**Local matches**")
-    for jid in highlighted:
-        key = "_xs_readonly_" + token + "_" + hashlib.sha256(jid.encode()).hexdigest()[:16]
-        _card(_reviewed_group(by_id[jid], notes.get(jid)), info["name"], key)
-    if remaining and st.toggle(f"Show remaining local matches ({len(remaining)})",
-                                key="_xs_more_" + token + ("_ai" if picks else "_local")):
-        for jid in remaining:
-            key = "_xs_readonly_" + token + "_" + hashlib.sha256(jid.encode()).hexdigest()[:16]
-            _card(by_id[jid], info["name"], key)
+        highlighted=groups[:5]
+        remaining=groups[5:]
+        if highlighted:st.markdown("**Local matches**")
+    for group in highlighted:
+        jid=group[0]["id"]
+        key="_xs_readonly_"+token+"_"+hashlib.sha256(jid.encode()).hexdigest()[:16]
+        _card(group,info["name"],key)
+    if remaining and st.toggle(f"Show {'other local matches' if picks is not None else 'remaining matches'} ({len(remaining)})",
+                                key="_xs_more_"+token+("_ai" if picks is not None else "_local")):
+        for group in remaining:
+            jid=group[0]["id"]
+            key="_xs_readonly_"+token+"_"+hashlib.sha256(jid.encode()).hexdigest()[:16]
+            _card(group,info["name"],key)
 
 
 @st.fragment
@@ -810,11 +822,7 @@ def _panel(token, context, read_docx, read_sheet, urls):
             st.warning(str(exc))
         else:
             st.warning("Additional job search is unavailable. Check the search files and Google Sheets access, then retry. Your generated document is unchanged.")
-    # Report downloads are optional and do not regenerate a document or call an API.
-    try:
-        _qa_downloads(token)
-    except Exception:
-        pass
+    # QA reports are emailed separately by the search lifecycle; no recruiter download controls.
 
 
 def show(*, client, prefix, result_key, fingerprint, read_docx, read_sheet, bullhorn, fieldglass):

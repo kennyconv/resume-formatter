@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-VERSION = "1.3.1"
+VERSION = "1.4"
 TABS = {
     "bh": "Bullhorn Jobs",
     "fg": "Fannie Mae Jobs",
@@ -1843,7 +1843,7 @@ def blended_pool(features):
     return pool
 
 
-def retrieve(store, ev, skip, top=5, mode="hybrid"):
+def retrieve(store, ev, skip, top=5, mode="hybrid", diagnostics=None):
     c = candidate_terms(ev)
     ix = store["index"]
     lex, latent = scores(ix, c)
@@ -1875,6 +1875,11 @@ def retrieve(store, ev, skip, top=5, mode="hybrid"):
             for k, f in features.items()
             if f[field] >= (0.11 if mode == "semantic" else 0) and f["matches"]
         }
+    if diagnostics is not None:
+        diagnostics.update(searchable=len(features),excluded_origin_or_sisters=len(set(features)&set(skip)),
+            blended_pool_count=len(pool),below_pool_threshold=len(set(features)-set(pool)),
+            excluded_examples=[dict(id=k,hybrid=round(float(features[k].get("hybrid",0)),3))
+                for k in sorted(set(features)-set(pool)-set(skip),key=lambda k:(-float(features[k].get("hybrid",0)),k))[:8]])
     for k in sorted(pool, key=lambda k: (-pool[k][0], k)):
         if k in skip or len(result["open"]) >= top:
             continue
@@ -2375,7 +2380,250 @@ def coverage(profile, ev, description=""):
     return score, result
 
 
-def search(snapshot, text, excluded=(), limit=5):
+# -------------------------------------------------------- Evidence-based fit v1.4
+# The score describes DOCUMENTED work fit, not likelihood of hiring.
+FIT_WEIGHTS = dict(core_role=30, essentials=25, hands_on=20, relevance=15, preferred=10)
+_LANES = {
+    "workday": r"\bworkday\b",
+    "delivery management": r"\b(?:program|project|delivery|technology|technical|engineering) (?:manager|management|delivery lead)\b|\bscrum master\b|\brelease train engineer\b|\bSDLC governance\b",
+    "data engineering": r"\b(?:data|big data|ETL|data platform) (?:engineer|developer|architect)\w*\b|\bdata pipelines?\b",
+    "software engineering": r"\b(?:software|full[- ]stack|back[- ]end|front[- ]end|Java|Python|application|API|web) (?:engineer|developer|development)\w*\b",
+    "applied AI": r"\b(?:AI|GenAI|generative AI|LLM|machine learning) (?:engineer|developer|engineering|application|solution)\w*\b|\bagentic (?:AI|assistant|workflow)\b",
+    "quantitative modeling": r"\b(?:quantitative (?:analytics|modeling)|data scientist|econometric|statistical model)\w*\b",
+    "data analysis": r"\b(?:data|business|financial|reporting) analyst\b",
+    "testing": r"\b(?:QA|quality assurance|SDET|UAT|software test)\b",
+    "business analysis": r"\b(?:business analyst|business analysis|product owner|product manager)\b",
+    "security": r"\b(?:cybersecurity|security engineer|security analyst|vulnerability management)\b",
+    "infrastructure": r"\b(?:DevOps|SRE|infrastructure engineer|cloud engineer|systems administrator)\b",
+}
+_LANE_RX = {k: re.compile(v, re.I) for k,v in _LANES.items()}
+_ROLE_TITLE = re.compile(r"\b(?:engineer|developer|architect|analyst|manager|specialist|consultant|coordinator|scientist|administrator|director|lead|tester|intern)\b",re.I)
+_DATE_TOKEN = r"(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}|(?:0?[1-9]|1[0-2])[/.-](?:19|20)\d{2}"
+_JOB_DATES = re.compile(r"(?i)(?P<start>"+_DATE_TOKEN+r")\s*(?:[-–—]|\bto\b)\s*(?P<end>(?:"+_DATE_TOKEN+r"|present|current|now|ongoing))\b")
+_PROJECT_HEAD = re.compile(r"(?i)^(?:(?:personal|independent|academic|portfolio|side|standalone|technical|critical|selected|professional)\s+)?projects?\s*:?$")
+_SECTION_OTHER = re.compile(r"(?i)^(?:technical skills|skills(?: & competencies)?|technologies|certifications?|education|professional summary|summary|awards|training|professional development)\s*:?$")
+_SECTION_WORK = re.compile(r"(?i)^(?:professional experience|work experience|employment history|professional history|work history|experience|employment)\s*:?$")
+_MANAGEMENT = re.compile(r"(?i)\b(?:managed|manag(?:ing|es)|oversaw|overseeing|coordinat\w*|govern\w*|supervis\w*|led|leading|directed|directing)\b")
+_BUILD = re.compile(r"(?i)\b(?:built|building|developed|developing|implemented|implementing|coded|coding|refactored|refactoring|designed|designing|configured|configuring|tested|testing|deployed|deploying|debugged|debugging|wrote|written|created|creating|optimized|optimizing|tuned|tuning)\b")
+
+def _lanes(text):
+    return {key for key, pattern in _LANE_RX.items() if pattern.search(str(text or ""))}
+
+def _scope_evidence(resume, items):
+    """Attach only locally observed section/header context; unknown stays unknown.
+    Scope is useful context, not a certification of work ownership or duration.
+    Do not infer years from education, age, employment gaps or contact data.
+    """
+    section, owner, title, last, block = "unknown", "", "", "", 0
+    contexts = []
+    lines = str(resume).splitlines()
+    for i, raw in enumerate(lines):
+        line = redact(raw).strip(" \t•●")
+        if not line:
+            continue
+        if _SECTION_WORK.fullmatch(line):
+            section, owner, title, last, block = "employment", "", "", "", block+1
+            continue
+        if _PROJECT_HEAD.fullmatch(line):
+            # Critical/selected projects embedded in work history may not be personal.
+            section = "project" if not re.match(r"(?i)^(?:critical|selected|professional|technical)",line) else "project (ownership unconfirmed)"
+            owner, title, last, block = "", "", "", block+1
+            continue
+        if _SECTION_OTHER.fullmatch(line):
+            section, owner, title, last, block = "inventory", "", "", "", block+1
+            continue
+        span = _JOB_DATES.search(line)
+        if span and len(line) <= 180 and not is_action(line) and section != "inventory":
+            # Dates associated with a header only, not a project achievement.
+            if section == "unknown":
+                section = "employment"
+            owner = line[:span.start()].strip(" |-–—\t")[:100]
+            title = owner if _ROLE_TITLE.search(owner) else ""
+            next_line = next((redact(x).strip() for x in lines[i+1:i+4] if x.strip()), "")
+            if _ROLE_TITLE.search(next_line) and not is_action(next_line) and len(next_line)<115 and not _JOB_DATES.search(next_line):
+                title = next_line
+            last = span["end"]
+            block += 1
+        elif section == "project" and not is_action(line) and not title and len(line)<120 and not concepts(line) <= {"Python","SQL"}:
+            title=line
+            block+=1
+        contexts.append((norm(line),section,owner,title,last,block))
+    cursor=0
+    out=[]
+    for item in items:
+        q=norm(item["quote"])
+        hit=None
+        for j in range(cursor, len(contexts)):
+            normalized=contexts[j][0]
+            if q and (q in normalized or len(normalized)>25 and normalized in q):
+                hit=contexts[j]; cursor=j; break
+        scope={"section":"unknown","role":"","owner":"","last_used_context":"","block":0}
+        if hit:
+            _,sec,own,role,end,b=hit
+            scope=dict(section=sec,role=role,owner=own,last_used_context=end,block=b)
+        text=item["quote"]
+        build = _BUILD.search(text)
+        # A management verb preceding a development verb usually describes oversight.
+        oversight = _MANAGEMENT.search(text)
+        capacity=("oversight" if oversight and (not build or oversight.start()<build.start())
+                  else "direct" if item["kind"]=="action" else "mention")
+        if scope["section"]=="inventory":
+            capacity="mention"
+        out.append(dict(item,kind="mention" if capacity=="mention" else item["kind"],scope=scope,capacity=capacity))
+    return out
+
+def candidate_profile(ev):
+    roles={}
+    for e in ev:
+        s=e.get("scope",{})
+        if s.get("section")!="employment" or not s.get("role") or not s.get("block"):
+            continue
+        for lane in _lanes(s["role"]):
+            # Dates are work recency, not career-length/age proxies; no exact years inferred.
+            roles.setdefault(s["block"],(sorted(_lanes(s["role"])),s["last_used_context"]))
+    ordered=list(roles.values())
+    primary=ordered[0][0] if ordered else []
+    secondary=sorted({k for lanes,_ in ordered[1:] for k in lanes}-set(primary))
+    direct=set()
+    for e in ev:
+        if e.get("capacity")!="direct":continue
+        direct.update(_lanes(e["quote"]))
+        terms=set(e["skills"])
+        if terms&{"Java","C#","Python","JavaScript"} and terms&{"Microservices","REST API","Spring Boot","Flask","FastAPI"}:
+            direct.add("software engineering")
+        if terms&{"Spark","PySpark","ETL","Data modeling"} and terms&{"SQL","Python","Scala","Databricks"}:
+            direct.add("data engineering")
+    direct=sorted(direct)
+    return dict(primary=primary,secondary=secondary,direct_work=direct,
+                context_roles=len(ordered),note="Observed role headers; unknown or ambiguous ownership remains unverified.")
+
+def job_lanes(job):
+    p=job["profile"]
+    # Explicit actual title and substantive requirements outrank the generic VMS title.
+    focus=job.get("full_jd","")[:1400]
+    actual=p.get("role") or ""
+    dynamic=_lanes(actual) or _lanes(focus[:420])
+    title=_lanes(job["title"])
+    if "applied AI" in dynamic and "quantitative modeling" in title:
+        return dynamic
+    return dynamic or title or _lanes(focus)
+
+def _unit_terms(unit):
+    return set(unit["label"].split(" or "))
+
+def _recency(scope, asof):
+    # Bounded mild adjustment for explicitly dated work. Unknown is neutral.
+    end=scope.get("last_used_context","")
+    if re.search(r"(?i)present|current|now|ongoing",end):
+        return 100
+    year=re.search(r"(?:19|20)\d{2}",end)
+    if not year:return 75
+    elapsed=max(0,int(str(asof)[:4])-int(year[0]))
+    return 100 if elapsed<=2 else 85 if elapsed<=5 else 68
+
+def _joint_requirements(text):
+    # Only conjunctions with clear shared delivery context; do not turn OR into AND.
+    out=[]
+    for s in re.split(r"\n+|[.;•]",str(text)[:6500]):
+        if re.search(r"(?i)\bor\b|\be\.g\.|\b(?:preferred|nice to have|bonus)\b",s):continue
+        signals=concepts(s)|_signals(s)
+        for pair in ({"Scala","Spark","EMR"},{"Databricks","Change data capture"},{"Java","Microservices","REST API"},
+                     {"Workday Extend","Extend application development"},{"LLM","Production AI engineering"},
+                     {"Terraform","Cloud infrastructure provisioning"}):
+            if pair<=signals and (is_action(s) or re.search(r"(?i)\b(?:required|experience|expertise|hands.on|must|using)\b",s)):
+                if pair not in out:out.append(pair)
+    return out[:4]
+
+def fit_assessment(job, ev, candidate, breakdown, asof):
+    p=job["profile"]; wanted=job_lanes(job)
+    hands={}; recency={}; scopes={}
+    for e in ev:
+        cap=e.get("capacity","direct" if e["kind"]=="action" else "mention")
+        direct=cap=="direct" and e["kind"]=="action"
+        sec=e.get("scope",{}).get("section")
+        # Independent projects establish hands-on skills, not paid tenure.
+        contextual=100 if direct and sec=="employment" else 85 if direct and sec=="project" else 82 if direct else 48 if cap=="oversight" else 28
+        for t in e["skills"]:
+            hands[t]=max(hands.get(t,0),contextual)
+            if direct:recency[t]=max(recency.get(t,0),_recency(e.get("scope",{}),asof))
+            scopes.setdefault(t,set()).add(cap)
+    pri=set(p["priority"])|set(p["required_separately"])
+    core=set(p["title_terms"])|set(p["lead_terms"])|set(p["duties"])|set(p["manager_terms"])|_signals(job.get("full_jd","")[:5600])
+    preferred=set(p["preferred"])
+    def weighted(rows, getter, neutral=70):
+        return sum(r["weight"]*getter(r) for r in rows)/sum(r["weight"] for r in rows) if rows else neutral
+    essentials=[r for r in breakdown if _unit_terms(r)&pri] or [r for r in breakdown if r["weight"]>=3] or breakdown
+    core_rows=[r for r in breakdown if _unit_terms(r)&core] or essentials
+    prefs=[r for r in breakdown if _unit_terms(r)<=preferred and not _unit_terms(r)&pri]
+    core_score=weighted(core_rows,lambda r:max((hands.get(t,0) for t in _unit_terms(r)),default=0))
+    primary=set(candidate["primary"]);secondary=set(candidate["secondary"])
+    alignment="unconfirmed"
+    if wanted and primary:
+        if wanted&primary: alignment="primary"
+        elif wanted&secondary:alignment="secondary"
+        else:alignment="adjacent"
+        if alignment=="secondary":core_score*=0.86
+        if alignment=="adjacent":core_score*=0.72
+    # Explicit cross-tool delivery needs a single work example, or remains a gap.
+    joint=[]
+    for pair in _joint_requirements(job.get("full_jd","")):
+        confirmed=any(pair<=set(e["skills"]) and e.get("capacity")=="direct" for e in ev)
+        if not confirmed:
+            joint.append(" / ".join(sorted(pair)))
+    if joint:core_score*=max(.60,1-.16*len(joint))
+    if alignment in ("secondary","adjacent") and "delivery management" in primary and wanted&{"software engineering","data engineering"}:
+        core_score*=.84
+    score_components=dict(core_role=core_score,
+        essentials=weighted(essentials,lambda r:r["credit"]),
+        hands_on=weighted(essentials,lambda r:max((hands.get(t,0) for t in _unit_terms(r)),default=0)),
+        relevance=weighted(core_rows,lambda r:max((recency.get(t,0) for t in _unit_terms(r)),default=0)),
+        preferred=weighted(prefs,lambda r:r["credit"],75))
+    gaps=[r["label"] for r in essentials if r["credit"]<100][:5]
+    thin=len(job.get("full_jd","").split())<45 or len(breakdown)<4
+    score=round(sum(FIT_WEIGHTS[k]*v for k,v in score_components.items())/100) if breakdown else None
+    caps=[]
+    if thin:caps.append((75,"Limited posting detail"))
+    duration = re.search(r"(?i)\b(\d{1,2})\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|hands.on\s+|professional\s+)?(?:experience|development|engineering|modeling)",job.get("full_jd","")[:6500])
+    if duration and int(duration[1])>=3:
+        caps.append((89,"Required experience duration not independently established"))
+    if alignment=="adjacent":caps.append((79,"Different recent role emphasis"))
+    if joint:caps.append((81,"Core combined delivery not established"))
+    if gaps and any(r["credit"]==0 and _unit_terms(r)&set(p["required_separately"]) for r in essentials):
+        caps.append((75,"Explicit required skill unconfirmed"))
+    if score is not None and caps:score=min(score,min(c[0] for c in caps))
+    confidence="limited" if thin or alignment=="unconfirmed" and not candidate["context_roles"] else "standard"
+    return dict(score=score,components={k:round(v,1) for k,v in score_components.items()},
+                weights=FIT_WEIGHTS.copy(),alignment=alignment,role_lanes=sorted(wanted),confidence=confidence,
+                gaps=gaps,joint_gaps=joint,caps=[dict(maximum=n,reason=r) for n,r in caps],
+                level="Strong documented fit" if score is not None and score>=80 and not thin and not joint and alignment!="adjacent" else "Review fit and gaps",
+                basis="local evidence")
+
+def review_fit(row,pick):
+    """Adjust evidence-based rating with validated requirement-level assessments.
+    AI supplies categorical evidence, never a percentage or hiring decision.
+    Unreviewed signals are not assumed supported. Do not promote weak local evidence.
+    """
+    fit=dict(row.get("fit") or {})
+    if not pick.get("assessments") or not fit:return fit
+    assessments=pick["assessments"]
+    credits={"supported":100,"partial":50,"unconfirmed":0}
+    essential=[a for a in assessments if a.get("priority") in ("core","required")] or assessments
+    quality=sum(credits[a["status"]] for a in essential)/len(essential)
+    components=dict(fit["components"])
+    for k,mix in (("core_role",.36),("essentials",.40),("hands_on",.22)):
+        components[k]=round(min(components[k],(1-mix)*components[k]+mix*quality),1)
+    score=round(sum(FIT_WEIGHTS[k]*v for k,v in components.items())/100)
+    limits=[c["maximum"] for c in fit.get("caps",[])]
+    if any(a["status"]=="unconfirmed" and a.get("priority")=="core" for a in essential):limits.append(74)
+    if limits:score=min(score,*limits)
+    if fit.get("score") is not None:score=min(score,fit["score"])
+    fit.update(score=score,components=components,basis="AI reviewed evidence",
+               review_requirements=assessments,
+               level="Strong documented fit" if score>=80 and quality>=80 and fit.get("level")=="Strong documented fit" else "Review fit and gaps")
+    return fit
+
+
+def search(snapshot, text, excluded=(), limit=5, diagnostics=None):
     """No candidates or search results are retained in the shared index."""
     if len(str(text or "").split()) < 8:
         raise SearchIssue("The original resume has too little readable text. Try a text-based PDF or DOCX.")
@@ -2398,15 +2646,22 @@ def search(snapshot, text, excluded=(), limit=5):
     except ValueError as exc:
         raise SearchIssue("No usable job-related text was found. Check the original resume.") from exc
     # Apply the card limit only after grouping, so reposts cannot crowd out a lead.
-    pool_evidence = _evidence_pool(ev)
-    hits = retrieve(snapshot, ev, skip, top=len(jobs), mode="hybrid")["open"]
+    pool_evidence = _scope_evidence(text, _evidence_pool(ev))
+    career = candidate_profile(pool_evidence)
+    audit={}
+    hits = retrieve(snapshot, ev, skip, top=len(jobs), mode="hybrid",diagnostics=audit)["open"]
+    # Preserve specialist gates and the established recall pool. Re-rank within it;
+    # retrieval remains broad, including credible secondary professional lanes.
     out = {}
+    retrieved = {}
+    asof = snapshot.get("asof") or today()
+    if diagnostics is not None:
+        diagnostics.update(audit,candidate_profile=career,gated_pool_count=len(hits))
+
     for hit in hits:
         k = hit["id"]
         family = families[k]
         if family not in out:
-            if len(out) >= limit:
-                continue
             out[family] = []
         j = jobs[k]
         row = _listing(j)
@@ -2416,10 +2671,30 @@ def search(snapshot, text, excluded=(), limit=5):
             checks.append("Confirm the candidate’s responsibilities on a recent related project.")
         checks.append("Verify the work location, submission status and any previous submission.")
         p = j["profile"]
-        score, breakdown = coverage(p, pool_evidence, j["full_jd"])
+        legacy_score, breakdown = coverage(p, pool_evidence, j["full_jd"])
+        fit = fit_assessment(j, pool_evidence, career, breakdown, asof)
+        score = fit["score"]
+        # Tie the new score into order without destroying the high-recall hybrid
+        # component. New role-awareness is a modest contextual adjustment.
+        rank = len(retrieved)+1
+        retrieved[k] = rank
+        fit["legacy_coverage"] = legacy_score
+        fit["retrieval_rank"] = rank
+        if fit["joint_gaps"]:
+            checks.insert(0,"Confirm direct work combining "+fit["joint_gaps"][0]+".")
+        elif fit["alignment"] in ("secondary","adjacent"):
+            checks.insert(0,"Confirm recent hands-on scope and interest in returning to "+"/".join(fit["role_lanes"][:2])+" work.")
+        elif fit["gaps"]:
+            checks.insert(0,"Confirm hands-on experience with "+", ".join(fit["gaps"][:2])+".")
+        check_status = any(re.search(r"(?i)hold|halted|covered|closed|heads.up|capacity|check openings",t) for t in row["tags"])
+        if check_status:
+            checks[-1]="Confirm the posting is accepting submissions with the account manager."
+        checks=list(dict.fromkeys(checks[:2]+checks[-1:]))
         review_examples = _review_evidence(pool_evidence, hit["evidence"], breakdown, j)
         row.update(why=hit["why"], experience=terms[:8], checks=checks,
-                   match_score=score, coverage=breakdown,
+                   match_score=score, coverage=breakdown, fit=fit, candidate_profile=career,
+                   availability="Confirm with account manager" if check_status else "Check current availability",
+                   local_rank_before=rank,
                    job_focus=p["top"], manager_note=p["manager_note"],
                    source_evidence=review_examples,
                    full_jd=j["full_jd"], possible_truncation="Possible Bullhorn truncation" in j["notes"],
@@ -2428,7 +2703,24 @@ def search(snapshot, text, excluded=(), limit=5):
                    manager_excerpt=hit["manager_excerpt"], update=hit["update"],
                    related=[ids(jobs[r]) for r in family if r != k and jobs[r]["status"] == "open"])
         out[family].append(row)
-    return list(out.values())
+    # Score and hybrid relevance are both informative; preserve the benchmark
+    # recall ordering for large differences, and favor fit for nearby results.
+    def rerank(row):
+        r=row["local_rank_before"]
+        f=row.get("fit",{})
+        return r**0.72 - (float(row.get("match_score") or 0)-50)/60 + (.38 if f.get("alignment")=="adjacent" else 0)
+    for group in out.values():group.sort(key=rerank)
+    ordered=sorted(out.values(),key=lambda g:rerank(g[0]))
+    for i,g in enumerate(ordered,1):
+        for row in g:
+            row["local_rank_after"]=i
+            row["local_candidate_pool_groups"]=len(ordered)
+            row["local_retrieved_count"]=len(hits)
+    if diagnostics is not None:
+        diagnostics.update(group_count=len(ordered),returned_group_count=min(len(ordered),limit),
+                           ranked=[dict(id=g[0]["id"],score=g[0]["match_score"],before=g[0]["local_rank_before"],
+                                       after=g[0]["local_rank_after"],confidence=g[0]["fit"]["confidence"]) for g in ordered[:20]])
+    return ordered[:limit]
 
 
 # -------------------------------------------------------- Opt-in AI review
@@ -2437,8 +2729,8 @@ def search(snapshot, text, excluded=(), limit=5):
 AI_MODEL = "gpt-6-luna"
 AI_LIMIT = 10
 AI_TAKE = 5
-AI_OUTPUT_LIMIT = 4000
-AI_VERSION = "1.1"
+AI_OUTPUT_LIMIT = 5500
+AI_VERSION = "1.2"
 # USD / million tokens, standard service. Estimates are not billing receipts.
 _USD = dict(uncached=0.10, cached=0.01, write=0.125, output=0.50)
 
@@ -2470,7 +2762,7 @@ For each pick, cite one role requirement ID from that job and one or two of its 
 including at least one action. Use exact IDs from that job only; put an action work ID first. Evidence from another job is out of bounds. Describe the connection in 1-2
 plain English sentences for an account manager using concrete work and the role's actual needs.
 Give one short specific question about the biggest remaining uncertainty. Missing evidence means unknown.
-Do not invent facts, numbers, employers or outcomes. Avoid generic praise and match percentages.
+Do not invent facts, numbers, employers or outcomes. Avoid generic praise and match percentages. Assess each supplied core-review requirement ID once: supported only when direct evidence demonstrates the requirement in the same work example, partial for related or oversight work, and unconfirmed when evidence is missing. For partial or supported cite an allowed evidence ID; for unconfirmed use an empty list. Distinguish independent projects from employment and use role/header dates only as contextual evidence, not exact years performing a tool. Never combine skills from different work examples as proof of a single implementation.
 Never copy contact details, names, sensitive traits, links or source identifiers into the prose.
 Each prose field must be at least 12 characters. Write 1-2 short sentences (up to 60 words) and a specific question (up to 26 words). Keep the wording about technical work only, with no personnel, eligibility, compensation, or recruiting terminology. No markdown or semicolons."""
 
@@ -2488,7 +2780,9 @@ def _scrub(value, name, size):
         if len(word) >= 2:
             text = re.sub(r"(?i)(?<!\w)" + re.escape(word) + r"(?!\w)", "[redacted]", text)
     text = re.sub(r"(?i)\b(?:FNMAJP|DLTJP|EYJP|ADUSAJP)\d+\b|\b\d{6,}\b", "", text)
-    return text[:size].strip()
+    if len(text)>size:
+        text=text[:size].rsplit(" ",1)[0].rstrip(" ,;:") + " …"
+    return text.strip()
 
 
 def _segments(value, name, limit, width=300):
@@ -2549,9 +2843,15 @@ def review_packet(groups, name=""):
             continue
         work = []
         for e in row["source_evidence"]:
-            line = _scrub(e["quote"], name, 360)
+            line = _scrub(e["quote"], name, 460)
             if line and len(line.split()) >= 4 and (e["kind"] == "action" or len(line.split()) >= 7):
-                work.append(dict(kind=e["kind"], text=line))
+                scope=e.get("scope",{})
+                # No employer names, candidate identifiers or exact private data in the packet.
+                work.append(dict(kind=e["kind"], text=line, capacity=e.get("capacity","unknown"),
+                                 section=scope.get("section","unknown"),
+                                 role=", ".join(sorted(_lanes(scope.get("role","")))),
+                                 scope_id="B"+str(scope.get("block",0)),
+                                 work_date_context=_scrub(scope.get("last_used_context",""),name,24)))
         if not any(e["kind"] == "action" for e in work):
             continue
         key = "J" + str(len(jobs) + 1)
@@ -2564,8 +2864,15 @@ def review_packet(groups, name=""):
                 seen[signature] = ref
             allowed.append(seen[signature])
         refs[key] = row["id"]
+        # Review at most three central excerpts. Prefer explicit requirements and
+        # manager clarifications, not recruiter logistics.
+        central=sorted(requirements, key=lambda k: (
+            0 if requirements[k]["source"]=="manager" or re.search(r"(?i)must|required|hands.on|primary focus",requirements[k]["text"]) else 1,
+            int(k[1:])))[:3]
+        for key_id, part in requirements.items():
+            part["priority"]="core" if key_id in central[:1] else "required" if key_id in central else "context"
         jobs[key] = dict(role=_scrub(row["title"], name, 105),
-                         requirements=requirements, work_ids=list(dict.fromkeys(allowed)))
+                         requirements=requirements, review_requirements=central, work_ids=list(dict.fromkeys(allowed)))
     return dict(payload=dict(work=evidence_bank, jobs=jobs), refs=refs)
 
 
@@ -2586,6 +2893,13 @@ def _request(packet):
             "why": {"type": "string", "minLength": 12, "maxLength": 580},
             "confirm": {"type": "string", "minLength": 12, "maxLength": 280},
         }
+        if job.get("review_requirements"):
+            entry=dict(type="object",properties={
+                "requirement":{"type":"string","enum":job["review_requirements"]},
+                "status":{"type":"string","enum":["supported","partial","unconfirmed"]},
+                "work":{"type":"array","items":{"type":"string","enum":job["work_ids"]},"maxItems":2}},
+                required=["requirement","status","work"],additionalProperties=False)
+            fields["assessments"]=dict(type="array",items=entry,minItems=len(job["review_requirements"]),maxItems=len(job["review_requirements"]))
         branches.append(dict(type="object", properties=fields, required=list(fields),
                              additionalProperties=False))
     schema = dict(type="object", additionalProperties=False, required=["picks"],
@@ -2594,9 +2908,9 @@ def _request(packet):
     kwargs = dict(model=AI_MODEL, instructions=_RULES, input=_compact(packet["payload"]),
                   reasoning={"effort": "low"}, store=False, max_output_tokens=AI_OUTPUT_LIMIT,
                   service_tier="default",
-                  text={"format": dict(type="json_schema", name="job_review_v2",
+                  text={"format": dict(type="json_schema", name="job_review_v3",
                                        schema=schema, strict=True)})
-    if len(_compact(kwargs).encode("utf-8")) > 52000:
+    if len(_compact(kwargs).encode("utf-8")) > 68000:
         raise SearchIssue("The review excerpts exceed the size limit. Local matches are still available.")
     return kwargs
 
@@ -2610,7 +2924,7 @@ def estimate(packet):
     n = len(_compact(_request(packet)))
     n_jobs = len(packet["refs"])
     approx_in = math.ceil(n / 3.5)
-    projected_out = 500 + min(AI_TAKE, n_jobs) * 240
+    projected_out = 650 + min(AI_TAKE, n_jobs) * 380
     return dict(characters=n, input_tokens=approx_in, output_tokens=projected_out,
                 usd=(_USD["uncached"] * approx_in + _USD["output"] * projected_out) / 1e6)
 
@@ -2635,7 +2949,10 @@ class ReviewValidationError(ValueError):
 
 
 def _validate_item(packet, item, previous):
-    if not isinstance(item, dict) or set(item) != {"job", "work", "requirement", "why", "confirm"}:
+    expected={"job","work","requirement","why","confirm"}
+    if isinstance(item,dict) and isinstance(item.get("job"),str) and packet.get("payload",{}).get("jobs",{}).get(item["job"],{}).get("review_requirements"):
+        expected.add("assessments")
+    if not isinstance(item, dict) or set(item) != expected:
         raise ReviewValidationError("invalid_item_shape")
     key = item["job"]
     if not isinstance(key, str) or key not in packet["refs"]:
@@ -2667,9 +2984,38 @@ def _validate_item(packet, item, previous):
             raise ReviewValidationError(field + "_instruction_content")
         if re.search(r"(?i)\b(?:https?://|www\.|mailto:)|@|[<>]|\d+\s*%\s*match", value):
             raise ReviewValidationError(field + "_unsafe_text")
+    assessment=[]
+    if "assessments" in expected:
+        values=item["assessments"]; required_keys=set(job["review_requirements"]); seen_keys=set()
+        if not isinstance(values,list) or len(values)!=len(required_keys):
+            raise ReviewValidationError("invalid_assessments")
+        for a in values:
+            if not isinstance(a,dict) or set(a)!={"requirement","status","work"}:
+                raise ReviewValidationError("invalid_assessment_shape")
+            rid=a["requirement"]; status=a["status"]; refs=a["work"]
+            if not isinstance(rid,str) or rid not in required_keys or rid in seen_keys or status not in ("supported","partial","unconfirmed"):
+                raise ReviewValidationError("invalid_assessment_requirement")
+            if not isinstance(refs,list) or len(refs)>2 or any(not isinstance(x,str) or x not in job["work_ids"] for x in refs) or len(set(refs))!=len(refs):
+                raise ReviewValidationError("invalid_assessment_evidence")
+            if (status=="unconfirmed")!= (not refs):
+                raise ReviewValidationError("assessment_missing_or_unexpected_evidence")
+            if status=="supported" and not any(payload["work"][x]["kind"]=="action" and payload["work"][x].get("capacity","direct")=="direct" for x in refs):
+                # Downgrade rather than unnecessarily losing another useful card.
+                status="partial"
+            # Validate named technologies independently; a model cannot claim
+            # combined direct work from separate passages.
+            need=concepts(job["requirements"][rid]["text"])
+            distinct=need-GENERAL-set(DUTIES)
+            if status=="supported" and distinct and not any(distinct & concepts(payload["work"][x]["text"]) for x in refs):
+                status="partial"
+            assessment.append(dict(requirement=rid,priority=job["requirements"][rid].get("priority","context"),
+                                   text=job["requirements"][rid]["text"],status=status,
+                                   evidence=[payload["work"][x] for x in refs]))
+            seen_keys.add(rid)
     return dict(id=ref, why=why.strip(), confirm=question.strip(),
-                source=job["requirements"][requirement],
-                quotes=[payload["work"][e]["text"] for e in work])
+                source=job["requirements"][requirement], assessments=assessment,
+                quotes=[payload["work"][e]["text"] for e in work],
+                cited_work=[payload["work"][e] for e in work])
 
 
 def _validate_review(packet, raw):

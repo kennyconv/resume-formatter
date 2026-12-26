@@ -1,4 +1,4 @@
-"""Optional Streamlit entry point, v1.0. Run 'streamlit run launcher.py'.
+"""Optional Streamlit entry point, v1.1. Run 'streamlit run launcher.py'.
 
 app.py stays the production entry point. Never import it as a cached Python
 module. Its authentication, forms, generation and downloads run first on
@@ -10,17 +10,17 @@ import runpy
 
 import streamlit as st
 
-LAUNCHER_VERSION = "1.0"
+LAUNCHER_VERSION = "1.1"
 APP = Path(__file__).resolve().with_name("app.py")
 # Update only after testing the adapter against a new production baseline.
-V110_SHA256 = "964764860a56d52402316d9c58657a041ae92802388be12b462ff3e521d6640a"
+V111_SHA256 = "396977caeb7c8878a685190d195f96c8ee80fe7990e146c658e695b4aa17448c"
 
 
 def _show_optional_search(formatter):
     if not st.session_state.get("password_correct"):
         return
-    if (formatter.get("_FORMATTER_BUILD_VERSION") != "v110" or
-            sha256(APP.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != V110_SHA256):
+    if (formatter.get("_FORMATTER_BUILD_VERSION") != "v111" or
+            sha256(APP.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != V111_SHA256):
         st.sidebar.caption("Job search is off until this formatter version is verified.")
         return
     import cross_submit_ui
